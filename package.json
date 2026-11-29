@@ -1,13 +1,13 @@
 {
   "name": "xrpl-sweep",
   "version": "0.1.0",
-  "description": "Open-source, cross-platform XRPL Reserve & Dust Sweeper — scan wallets for trapped XRP reserves, reclaim locked XRP from empty trustlines, stale offers, expired checks/escrows, and sweep dust.",
+  "description": "Open-source, cross-platform XRPL Reserve & Dust Sweeper — scan wallets for trapped XRP reserves, auto-swap liquid dust via AMM/CLOB, sign with Xaman QR or locally, and reclaim locked XRP.",
   "license": "MIT",
   "type": "module",
+  "main": "electron/main.cjs",
   "bin": {
     "xrpl-sweep": "./dist/cli/index.js"
   },
-  "main": "./dist/core/index.js",
   "types": "./dist/core/index.d.ts",
   "scripts": {
     "build": "npm run build:ts && npm run build:web",
@@ -15,10 +15,14 @@
     "build:web": "vite build",
     "dev:web": "vite",
     "dev:ui": "tsx src/cli/index.ts ui",
+    "dev:desktop": "npm run build && electron .",
     "cli": "tsx src/cli/index.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "dist:linux": "npm run build && electron-builder --linux AppImage",
+    "dist:win": "npm run build && electron-builder --win nsis",
+    "dist:mac": "npm run build && electron-builder --mac dmg"
   },
   "keywords": [
     "xrpl",
@@ -26,7 +30,11 @@
     "xrp-ledger",
     "reserve",
     "dust-sweeper",
+    "xaman",
+    "amm",
+    "dex",
     "wallet",
+    "electron",
     "cli",
     "cross-platform",
     "open-source"
@@ -36,6 +44,7 @@
   },
   "dependencies": {
     "commander": "^12.1.0",
+    "qrcode": "^1.5.4",
     "xrpl": "^3.1.0"
   },
   "overrides": {
@@ -45,14 +54,52 @@
   },
   "devDependencies": {
     "@types/node": "^20.17.0",
+    "@types/qrcode": "^1.5.5",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.3",
+    "electron": "^32.2.5",
+    "electron-builder": "^25.1.8",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tsx": "^4.19.2",
     "typescript": "^5.6.3",
     "vite": "^5.4.11",
     "vitest": "^2.1.6"
+  },
+  "build": {
+    "appId": "org.xrplsweep.app",
+    "productName": "XRPL Sweep",
+    "copyright": "Copyright © 2026 xrpl-sweep contributors",
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "linux": {
+      "target": ["AppImage"],
+      "category": "Finance",
+      "icon": "build/icon.png",
+      "artifactName": "xrpl-sweep-${version}-linux-${arch}.${ext}"
+    },
+    "win": {
+      "target": ["nsis"],
+      "icon": "build/icon.png",
+      "artifactName": "xrpl-sweep-${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "target": ["dmg"],
+      "category": "public.app-category.finance",
+      "icon": "build/icon.png",
+      "artifactName": "xrpl-sweep-${version}-macos-${arch}.${ext}"
+    }
   }
 }

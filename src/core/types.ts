@@ -10,7 +10,14 @@ export type ReclaimCategory =
   | 'nft_offer'
   | 'protected';
 
-export type DustDisposition = 'return_to_issuer' | 'skip';
+export type DustDisposition = 'swap_to_xrp' | 'return_to_issuer' | 'skip';
+
+export interface DustSwapQuote {
+  hasLiquidity: boolean;
+  estimatedXrp: number;
+  estimatedDrops: string;
+  pathsComputed?: unknown;
+}
 
 export interface ReclaimableItem {
   id: string;
@@ -31,6 +38,10 @@ export interface ReclaimableItem {
     limit?: string;
     noRipple?: boolean;
     frozen?: boolean;
+    hasXrpLiquidity?: boolean;
+    estimatedSwapXrp?: number;
+    estimatedSwapDrops?: string;
+    swapPaths?: unknown;
     offerSequence?: number;
     checkId?: string;
     nftOfferId?: string;
@@ -74,6 +85,7 @@ export interface PlannedTransaction {
   itemId: string;
   kind:
     | 'cancel_offer'
+    | 'swap_dust'
     | 'return_dust'
     | 'remove_trustline'
     | 'cancel_check'
@@ -131,4 +143,21 @@ export interface ExecutionResult {
   failedCount: number;
   steps: ExecutionStepResult[];
   plan: SweepPlan;
+}
+
+export interface XamanPayloadResponse {
+  mode: 'xaman_api' | 'offline_qr';
+  uuid?: string;
+  nextAlwaysUrl?: string;
+  qrDataUrl: string;
+  txJson: Record<string, unknown>;
+}
+
+export interface XamanPayloadStatus {
+  uuid: string;
+  resolved: boolean;
+  signed: boolean;
+  cancelled: boolean;
+  expired: boolean;
+  txHash?: string;
 }

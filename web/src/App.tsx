@@ -75,6 +75,14 @@ interface ExecutionResult {
   steps: ExecutionStepResult[];
 }
 
+interface XamanPayload {
+  mode: 'xaman_api' | 'offline_qr';
+  uuid?: string;
+  nextAlwaysUrl?: string;
+  qrDataUrl: string;
+  txJson: Record<string, unknown>;
+}
+
 const MAINTAINER_TIP_ADDRESS = 'rNTfyfJaYFbcqSwTKxNwTC322zFziC5LiE';
 
 export default function App() {
@@ -84,8 +92,18 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [dustMode, setDustMode] = useState<'swap_to_xrp' | 'return_to_issuer'>('swap_to_xrp');
   const [tipPercent, setTipPercent] = useState<number>(2);
   const [plan, setPlan] = useState<SweepPlan | null>(null);
+
+  // Xaman / QR signing state
+  const [showQrPanel, setShowQrPanel] = useState(false);
+  const [xamanApiKey, setXamanApiKey] = useState('');
+  const [xamanApiSecret, setXamanApiSecret] = useState('');
+  const [qrStepIndex, setQrStepIndex] = useState(0);
+  const [qrPayload, setQrPayload] = useState<XamanPayload | null>(null);
+  const [qrStatusText, setQrStatusText] = useState<string>('');
+  const [qrLoading, setQrLoading] = useState(false);
 
   // Local signing state (ephemeral, never persisted)
   const [showSigner, setShowSigner] = useState(false);
@@ -140,6 +158,7 @@ export default function App() {
           body: JSON.stringify({
             scan,
             selectedItemIds: selectedIds,
+            dustDisposition: dustMode,
             tipPercent
           })
         });
@@ -155,12 +174,71 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [scan, selectedIds, tipPercent]);
+  }, [scan, selectedIds, dustMode, tipPercent]);
 
   function toggleItem(id: string) {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
+  }
+
+  async function generateQrForStep(index: number) {
+    if (!plan || !plan.transactions[index]) return;
+    setQrLoading(true);
+    setQrStatusText('');
+    setError(null);
+    try {
+      const resp = await fetch('/api/xaman/sign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          txJson: plan.transactions[index].txJson,
+          apiKey: xamanApiKey.trim() || undefined,
+          apiSecret: xamanApiSecret.trim() || undefined
+        })
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Failed to generate QR payload');
+      setQrStepIndex(index);
+      setQrPayload(data);
+      setQrStatusText(
+        data.mode === 'xaman_api'
+          ? 'Scan with Xaman mobile app to sign & submit.'
+          : 'Offline canonical tx_json QR ready (add optional Xaman API keys for live mobile push).'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQrLoading(false);
+    }
+  }
+
+  async function pollXamanStatus() {
+    if (!qrPayload?.uuid) return;
+    try {
+      const resp = await fetch('/api/xaman/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uuid: qrPayload.uuid,
+          apiKey: xamanApiKey.trim() || undefined,
+          apiSecret: xamanApiSecret.trim() || undefined
+        })
+      });
+      const st = await resp.json();
+      if (!resp.ok) throw new Error(st.error || 'Poll failed');
+      if (st.signed) {
+        setQrStatusText(`Signed! Tx Hash: ${st.txHash || 'submitted'}`);
+      } else if (st.cancelled) {
+        setQrStatusText('Signing request was cancelled in Xaman.');
+      } else if (st.expired) {
+        setQrStatusText('Signing request expired — generate a fresh QR.');
+      } else {
+        setQrStatusText('Waiting for signature in Xaman...');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   function exportUnsignedBundle() {
@@ -441,7 +519,37 @@ export default function App() {
                 </ul>
               )}
 
+              <div className="tip-box" style={{ marginBottom: 12 }}>
+                <div className="tip-header">
+                  <strong>Dust Token Handling</strong>
+                  <select
+                    style={{ width: 'auto', padding: '6px 10px', fontSize: '0.84rem' }}
+                    value={dustMode}
+                    onChange={(e) =>
+                      setDustMode(e.target.value as 'swap_to_xrp' | 'return_to_issuer')
+                    }
+                  >
+                    <option value="swap_to_xrp">
+                      AMM/CLOB Auto-Swap to XRP (fallback: Return to Issuer)
+                    </option>
+                    <option value="return_to_issuer">Always Return Dust to Issuer</option>
+                  </select>
+                </div>
+              </div>
+
               <div className="actions-row">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={plan.transactions.length === 0}
+                  onClick={() => {
+                    const next = !showQrPanel;
+                    setShowQrPanel(next);
+                    if (next) void generateQrForStep(0);
+                  }}
+                >
+                  {showQrPanel ? 'Hide Xaman / QR Signer' : 'Sign with Xaman / QR Code'}
+                </button>
                 <button
                   type="button"
                   className="btn-secondary"
@@ -459,6 +567,127 @@ export default function App() {
                   {showSigner ? 'Hide Local Signer' : 'Sign & Sweep Locally'}
                 </button>
               </div>
+
+              {showQrPanel && plan.transactions.length > 0 && (
+                <div
+                  style={{
+                    marginTop: 16,
+                    padding: 16,
+                    borderRadius: 12,
+                    background: '#090f1d',
+                    border: '1px solid var(--border)'
+                  }}
+                >
+                  <div className="tip-header" style={{ marginBottom: 12 }}>
+                    <strong>
+                      Xaman / Air-Gapped QR Signing — Step {qrStepIndex + 1} of{' '}
+                      {plan.transactions.length}: {plan.transactions[qrStepIndex]?.label}
+                    </strong>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ padding: '6px 10px', fontSize: '0.8rem' }}
+                        disabled={qrStepIndex === 0 || qrLoading}
+                        onClick={() => void generateQrForStep(qrStepIndex - 1)}
+                      >
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ padding: '6px 10px', fontSize: '0.8rem' }}
+                        disabled={qrStepIndex >= plan.transactions.length - 1 || qrLoading}
+                        onClick={() => void generateQrForStep(qrStepIndex + 1)}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '240px 1fr',
+                      gap: 16,
+                      alignItems: 'start'
+                    }}
+                  >
+                    <div style={{ textAlign: 'center' }}>
+                      {qrPayload?.qrDataUrl ? (
+                        <img
+                          src={qrPayload.qrDataUrl}
+                          alt="XRPL Signing QR Code"
+                          style={{
+                            width: 220,
+                            height: 220,
+                            borderRadius: 10,
+                            background: '#fff',
+                            padding: 6
+                          }}
+                        />
+                      ) : (
+                        <div style={{ color: 'var(--muted)', padding: 40 }}>Generating QR...</div>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      <div style={{ fontSize: '0.88rem', color: 'var(--green)' }}>
+                        {qrStatusText}
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                        <input
+                          type="text"
+                          placeholder="Optional Xaman API Key"
+                          value={xamanApiKey}
+                          onChange={(e) => setXamanApiKey(e.target.value)}
+                        />
+                        <input
+                          type="password"
+                          placeholder="Optional Xaman API Secret"
+                          value={xamanApiSecret}
+                          onChange={(e) => setXamanApiSecret(e.target.value)}
+                        />
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          style={{ padding: '8px 12px', fontSize: '0.84rem' }}
+                          disabled={qrLoading}
+                          onClick={() => void generateQrForStep(qrStepIndex)}
+                        >
+                          {xamanApiKey ? 'Create Live Xaman Payload' : 'Refresh Offline QR'}
+                        </button>
+                        {qrPayload?.nextAlwaysUrl && (
+                          <a
+                            href={qrPayload.nextAlwaysUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn-secondary"
+                            style={{
+                              padding: '8px 12px',
+                              fontSize: '0.84rem',
+                              textDecoration: 'none'
+                            }}
+                          >
+                            Open in Xaman
+                          </a>
+                        )}
+                        {qrPayload?.uuid && (
+                          <button
+                            type="button"
+                            className="btn-success"
+                            style={{ padding: '8px 12px', fontSize: '0.84rem' }}
+                            onClick={() => void pollXamanStatus()}
+                          >
+                            Check Signature Status
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {showSigner && (
                 <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid var(--border)' }}>

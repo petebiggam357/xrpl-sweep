@@ -3,9 +3,11 @@ import {
   LSF_DEFAULT_RIPPLE,
   MAINTAINER_TIP_ADDRESS,
   TF_CLEAR_NO_RIPPLE,
+  TF_PARTIAL_PAYMENT,
   TF_SET_NO_RIPPLE,
   buildSweepPlan,
   classifyAccountState,
+  createXamanSignRequest,
   dropsToXrpNumber,
   executeSweepPlan,
   formatCurrencyCode,
@@ -182,7 +184,7 @@ describe('buildSweepPlan', () => {
     expect(plan.transactions[0].txJson.Flags).toBe(TF_CLEAR_NO_RIPPLE);
   });
 
-  it('includes dust return-to-issuer and open offers when opted in', () => {
+  it('includes dust return-to-issuer and open offers when opted in (illiquid fallback)', () => {
     const scan = makeSampleScan(false);
     const plan = buildSweepPlan(scan, {
       includeDust: true,
@@ -195,6 +197,54 @@ describe('buildSweepPlan', () => {
     expect(kinds[1]).toBe('return_dust');
     expect(kinds[2]).toBe('remove_trustline'); // clears dust trustline
     expect(plan.grossReclaimedXrp).toBe(6.4);
+  });
+
+  it('auto-swaps liquid dust to XRP via AMM/CLOB pathfinding before removing trustline', () => {
+    const dustId = `trustline:524C555344000000000000000000000000000000:${ISSUER_B}`;
+    const scan = classifyAccountState({
+      address: TEST_ACCOUNT,
+      network: 'mainnet',
+      endpoint: 'wss://xrplcluster.com',
+      ledgerIndex: 99_000_000,
+      balanceDrops: '10000000',
+      ownerCount: 1,
+      accountSequence: 120,
+      accountFlags: 0,
+      baseReserveXrp: 1,
+      ownerReserveIncXrp: 0.2,
+      openLedgerFeeDrops: 12,
+      lines: [
+        {
+          account: ISSUER_B,
+          currency: '524C555344000000000000000000000000000000',
+          balance: '1.5',
+          limit: '500',
+          no_ripple: true
+        }
+      ],
+      objects: [],
+      dustQuotes: {
+        [dustId]: {
+          hasLiquidity: true,
+          estimatedDrops: '750000',
+          estimatedXrp: 0.75,
+          pathsComputed: [[{ currency: 'XRP' }]]
+        }
+      }
+    });
+
+    const plan = buildSweepPlan(scan, {
+      includeDust: true,
+      dustDisposition: 'swap_to_xrp',
+      tipPercent: 0
+    });
+
+    expect(plan.transactions.map((t) => t.kind)).toEqual(['swap_dust', 'remove_trustline']);
+    expect(plan.transactions[0].txJson.TransactionType).toBe('Payment');
+    expect(plan.transactions[0].txJson.Destination).toBe(TEST_ACCOUNT);
+    expect(plan.transactions[0].txJson.Flags).toBe(TF_PARTIAL_PAYMENT);
+    expect(plan.transactions[0].txJson.Amount).toBe('750000');
+    expect(plan.grossReclaimedXrp).toBe(0.95); // 0.75 swap + 0.2 reserve
   });
 
   it('never adds a tip when scanning the maintainer tip address itself', () => {
@@ -231,5 +281,19 @@ describe('executeSweepPlan', () => {
     expect(result.dryRun).toBe(true);
     expect(result.steps.length).toBe(plan.transactions.length);
     expect(result.steps.every((s) => s.status === 'dry_run')).toBe(true);
+  });
+});
+
+describe('Xaman / Air-Gapped QR signing', () => {
+  it('generates an offline canonical tx_json QR code when Xaman API keys are not set', async () => {
+    const qr = await createXamanSignRequest({
+      TransactionType: 'TrustSet',
+      Account: TEST_ACCOUNT,
+      LimitAmount: { currency: 'USD', issuer: ISSUER_A, value: '0' }
+    });
+
+    expect(qr.mode).toBe('offline_qr');
+    expect(qr.qrDataUrl.startsWith('data:image/png;base64,')).toBe(true);
+    expect(qr.txJson.TransactionType).toBe('TrustSet');
   });
 });

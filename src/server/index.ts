@@ -7,7 +7,9 @@ import {
   APP_VERSION,
   MAINTAINER_TIP_ADDRESS,
   buildSweepPlan,
+  createXamanSignRequest,
   executeSweepPlan,
+  getXamanPayloadStatus,
   scanAccount,
   type DustDisposition,
   type XrplNetwork
@@ -182,6 +184,46 @@ export function startLocalServer(
           customUrl: body.customUrl
         });
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/xaman/sign') {
+        const body = await readJsonBody<{
+          txJson?: Record<string, unknown>;
+          apiKey?: string;
+          apiSecret?: string;
+        }>(req);
+
+        if (!body.txJson) {
+          sendJson(res, 400, { error: 'Missing required field: txJson' });
+          return;
+        }
+
+        const payload = await createXamanSignRequest(body.txJson, {
+          apiKey: body.apiKey,
+          apiSecret: body.apiSecret
+        });
+        sendJson(res, 200, payload);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/xaman/status') {
+        const body = await readJsonBody<{
+          uuid?: string;
+          apiKey?: string;
+          apiSecret?: string;
+        }>(req);
+
+        if (!body.uuid) {
+          sendJson(res, 400, { error: 'Missing required field: uuid' });
+          return;
+        }
+
+        const status = await getXamanPayloadStatus(body.uuid, {
+          apiKey: body.apiKey,
+          apiSecret: body.apiSecret
+        });
+        sendJson(res, 200, status);
         return;
       }
 

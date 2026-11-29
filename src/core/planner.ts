@@ -5,6 +5,7 @@ import {
   MIN_TIP_PERCENT,
   MIN_TIP_XRP,
   TF_CLEAR_NO_RIPPLE,
+  TF_PARTIAL_PAYMENT,
   TF_SET_NO_RIPPLE
 } from './constants.js';
 import type {
@@ -79,32 +80,68 @@ export function buildSweepPlan(
     });
   }
 
-  // 2. Dust Trustlines (return to issuer + close trustline)
-  const dustDisposition = options.dustDisposition ?? 'return_to_issuer';
-  if (dustDisposition === 'return_to_issuer') {
+  // 2. Dust Trustlines (AMM/CLOB auto-swap to XRP if liquid, or return to issuer, then close trustline)
+  const dustDisposition = options.dustDisposition ?? 'swap_to_xrp';
+  if (dustDisposition !== 'skip') {
     for (const item of selectedItems.filter((i) => i.category === 'dust_trustline')) {
       if (!item.meta.currency || !item.meta.issuer || !item.meta.balance) continue;
 
-      // Step A: Return exact dust balance to issuer
-      transactions.push({
-        step: step++,
-        itemId: item.id,
-        kind: 'return_dust',
-        label: `Return dust (${item.meta.balance} ${item.meta.displayCurrency}) to issuer`,
-        reclaimsXrp: 0,
-        estimatedFeeXrp: feeXrp,
-        txJson: {
+      const canSwap =
+        dustDisposition === 'swap_to_xrp' &&
+        item.meta.hasXrpLiquidity &&
+        item.meta.estimatedSwapDrops &&
+        Number(item.meta.estimatedSwapDrops) > 0;
+
+      if (canSwap) {
+        const swapXrp = item.meta.estimatedSwapXrp ?? 0;
+        grossReclaimedXrp += swapXrp;
+        const swapTx: Record<string, unknown> = {
           TransactionType: 'Payment',
           Account: scan.address,
-          Destination: item.meta.issuer,
-          Amount: {
+          Destination: scan.address,
+          Amount: item.meta.estimatedSwapDrops,
+          SendMax: {
             currency: item.meta.currency,
             issuer: item.meta.issuer,
             value: item.meta.balance
           },
+          Flags: TF_PARTIAL_PAYMENT,
           Fee: feeDrops
+        };
+        if (item.meta.swapPaths) {
+          swapTx.Paths = item.meta.swapPaths;
         }
-      });
+        transactions.push({
+          step: step++,
+          itemId: item.id,
+          kind: 'swap_dust',
+          label: `AMM/DEX swap ${item.meta.balance} ${item.meta.displayCurrency} → ~${swapXrp.toFixed(6)} XRP`,
+          reclaimsXrp: swapXrp,
+          estimatedFeeXrp: feeXrp,
+          txJson: swapTx
+        });
+      } else {
+        // Return exact dust balance to issuer when no XRP liquidity exists (or return_to_issuer chosen)
+        transactions.push({
+          step: step++,
+          itemId: item.id,
+          kind: 'return_dust',
+          label: `Return dust (${item.meta.balance} ${item.meta.displayCurrency}) to issuer`,
+          reclaimsXrp: 0,
+          estimatedFeeXrp: feeXrp,
+          txJson: {
+            TransactionType: 'Payment',
+            Account: scan.address,
+            Destination: item.meta.issuer,
+            Amount: {
+              currency: item.meta.currency,
+              issuer: item.meta.issuer,
+              value: item.meta.balance
+            },
+            Fee: feeDrops
+          }
+        });
+      }
 
       // Step B: Remove now-zero trustline
       grossReclaimedXrp += item.reclaimableReserveXrp;

@@ -4,7 +4,12 @@ import {
   LSF_DEFAULT_RIPPLE,
   type XrplNetwork
 } from './constants.js';
-import type { ReclaimableItem, ReserveSummary, ScanResult } from './types.js';
+import type {
+  DustSwapQuote,
+  ReclaimableItem,
+  ReserveSummary,
+  ScanResult
+} from './types.js';
 import {
   dropsToXrpNumber,
   formatCurrencyCode,
@@ -46,6 +51,7 @@ export interface ClassifyAccountInput {
   lines: RawAccountLine[];
   objects: RawLedgerObject[];
   escrowSequences?: Record<string, number>;
+  dustQuotes?: Record<string, DustSwapQuote>;
   nowRipple?: number;
 }
 
@@ -136,16 +142,23 @@ export function classifyAccountState(input: ClassifyAccountInput): ScanResult {
           }
         });
       } else {
+        const quote = input.dustQuotes?.[id];
+        const hasLiq = Boolean(quote?.hasLiquidity && quote.estimatedXrp > 0);
+        const estXrp = hasLiq ? quote!.estimatedXrp : 0;
         items.push({
           id,
           category: 'dust_trustline',
           title: `Token Balance: ${line.balance} ${displayCurrency}`,
-          description: `Non-zero balance with issuer ${line.account}. Optional: return dust to issuer & close trustline to reclaim ${inc} XRP reserve.`,
+          description: hasLiq
+            ? `Live AMM/CLOB liquidity detected (~${estXrp.toFixed(6)} XRP). Can auto-swap dust to XRP & close trustline to reclaim ${inc} XRP reserve.`
+            : `Non-zero balance with issuer ${line.account} (no XRP DEX/AMM liquidity). Optional: return dust to issuer & close trustline to reclaim ${inc} XRP reserve.`,
           reclaimableReserveXrp: inc,
-          reclaimablePrincipalXrp: 0,
+          reclaimablePrincipalXrp: estXrp,
           defaultSelected: false,
           canAutoReclaim: true,
-          warning: 'Returning dust to the issuer permanently forfeits this token balance in exchange for unlocking the XRP owner reserve. Only select worthless/unwanted dust.',
+          warning: hasLiq
+            ? 'Auto-swapping sells this entire token balance via XRPL AMM/CLOB pathfinding into XRP, then closes the trustline.'
+            : 'No XRP liquidity found. Returning dust to the issuer forfeits this token balance in exchange for unlocking the XRP owner reserve.',
           meta: {
             currency: line.currency,
             displayCurrency,
@@ -154,6 +167,10 @@ export function classifyAccountState(input: ClassifyAccountInput): ScanResult {
             limit: line.limit,
             noRipple: Boolean(line.no_ripple),
             frozen: false,
+            hasXrpLiquidity: hasLiq,
+            estimatedSwapXrp: estXrp,
+            estimatedSwapDrops: hasLiq ? quote!.estimatedDrops : undefined,
+            swapPaths: hasLiq ? quote!.pathsComputed : undefined,
             ledgerEntryType: 'RippleState'
           }
         });
@@ -523,6 +540,58 @@ async function resolveEscrowSequences(
   return result;
 }
 
+/**
+ * Quote live XRPL AMM + CLOB pathfinding liquidity for positive-balance trustlines
+ * using `ripple_path_find` (self-payment from token -> XRP).
+ */
+async function resolveDustSwapQuotes(
+  client: Client,
+  account: string,
+  lines: RawAccountLine[]
+): Promise<Record<string, DustSwapQuote>> {
+  const quotes: Record<string, DustSwapQuote> = {};
+  const positiveLines = lines
+    .filter((l) => Number(l.balance) > 0 && !l.freeze && !l.freeze_peer)
+    .slice(0, 25); // cap RPC calls for very large wallets
+
+  for (const line of positiveLines) {
+    const id = `trustline:${line.currency}:${line.account}`;
+    try {
+      const resp = await client.request({
+        command: 'ripple_path_find',
+        source_account: account,
+        destination_account: account,
+        destination_amount: '-1',
+        source_currencies: [{ currency: line.currency, issuer: line.account }]
+      });
+
+      const alts = (resp.result.alternatives ?? []) as Array<{
+        destination_amount?: string;
+        paths_computed?: unknown;
+      }>;
+
+      const best = alts.find(
+        (alt) => typeof alt.destination_amount === 'string' && Number(alt.destination_amount) > 0
+      );
+
+      if (best?.destination_amount) {
+        quotes[id] = {
+          hasLiquidity: true,
+          estimatedDrops: best.destination_amount,
+          estimatedXrp: dropsToXrpNumber(best.destination_amount),
+          pathsComputed: best.paths_computed
+        };
+      } else {
+        quotes[id] = { hasLiquidity: false, estimatedDrops: '0', estimatedXrp: 0 };
+      }
+    } catch {
+      quotes[id] = { hasLiquidity: false, estimatedDrops: '0', estimatedXrp: 0 };
+    }
+  }
+
+  return quotes;
+}
+
 export interface ScanAccountOptions {
   network?: XrplNetwork;
   customUrl?: string;
@@ -568,7 +637,10 @@ export async function scanAccount(
     );
 
     const accountData = accountInfoResp.result.account_data;
-    const escrowSequences = await resolveEscrowSequences(client, objects);
+    const [escrowSequences, dustQuotes] = await Promise.all([
+      resolveEscrowSequences(client, objects),
+      resolveDustSwapQuotes(client, trimmed, lines)
+    ]);
 
     return classifyAccountState({
       address: trimmed,
@@ -586,7 +658,8 @@ export async function scanAccount(
         : DEFAULT_TX_FEE_DROPS,
       lines,
       objects,
-      escrowSequences
+      escrowSequences,
+      dustQuotes
     });
   } finally {
     await disconnectXrpl(client);
