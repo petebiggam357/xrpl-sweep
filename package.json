@@ -1,0 +1,58 @@
+{
+  "name": "xrpl-sweep",
+  "version": "0.1.0",
+  "description": "Open-source, cross-platform XRPL Reserve & Dust Sweeper — scan wallets for trapped XRP reserves, reclaim locked XRP from empty trustlines, stale offers, expired checks/escrows, and sweep dust.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "xrpl-sweep": "./dist/cli/index.js"
+  },
+  "main": "./dist/core/index.js",
+  "types": "./dist/core/index.d.ts",
+  "scripts": {
+    "build": "npm run build:ts && npm run build:web",
+    "build:ts": "tsc -p tsconfig.json",
+    "build:web": "vite build",
+    "dev:web": "vite",
+    "dev:ui": "tsx src/cli/index.ts ui",
+    "cli": "tsx src/cli/index.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "xrpl",
+    "xrp",
+    "xrp-ledger",
+    "reserve",
+    "dust-sweeper",
+    "wallet",
+    "cli",
+    "cross-platform",
+    "open-source"
+  ],
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "dependencies": {
+    "commander": "^12.1.0",
+    "xrpl": "^3.1.0"
+  },
+  "overrides": {
+    "@xrplf/isomorphic": "1.0.0",
+    "@noble/hashes": "1.8.0",
+    "@scure/base": "1.2.4"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.6"
+  }
+}

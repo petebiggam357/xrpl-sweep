@@ -1,0 +1,594 @@
+import type { Client } from 'xrpl';
+import {
+  DEFAULT_TX_FEE_DROPS,
+  LSF_DEFAULT_RIPPLE,
+  type XrplNetwork
+} from './constants.js';
+import type { ReclaimableItem, ReserveSummary, ScanResult } from './types.js';
+import {
+  dropsToXrpNumber,
+  formatCurrencyCode,
+  isValidClassicAddressFormat,
+  nowRippleEpoch,
+  rippleEpochToIso,
+  roundXrp
+} from './utils.js';
+import { connectXrpl, disconnectXrpl } from './xrplClient.js';
+
+export interface RawAccountLine {
+  account: string;
+  balance: string;
+  currency: string;
+  limit: string;
+  no_ripple?: boolean;
+  freeze?: boolean;
+  freeze_peer?: boolean;
+}
+
+export interface RawLedgerObject {
+  LedgerEntryType: string;
+  index: string;
+  [key: string]: unknown;
+}
+
+export interface ClassifyAccountInput {
+  address: string;
+  network: XrplNetwork;
+  endpoint: string;
+  ledgerIndex: number;
+  balanceDrops: string;
+  ownerCount: number;
+  accountSequence: number;
+  accountFlags: number;
+  baseReserveXrp: number;
+  ownerReserveIncXrp: number;
+  openLedgerFeeDrops: number;
+  lines: RawAccountLine[];
+  objects: RawLedgerObject[];
+  escrowSequences?: Record<string, number>;
+  nowRipple?: number;
+}
+
+/**
+ * Pure, deterministic classifier for XRPL account reserves and reclaimable objects.
+ * Designed to be 100% testable offline and reused by both CLI and Web UI.
+ */
+export function classifyAccountState(input: ClassifyAccountInput): ScanResult {
+  const rippleNow = input.nowRipple ?? nowRippleEpoch();
+  const inc = input.ownerReserveIncXrp;
+  const defaultRippleEnabled = (input.accountFlags & LSF_DEFAULT_RIPPLE) !== 0;
+
+  const items: ReclaimableItem[] = [];
+
+  // 1. Classify Trustlines (RippleState via account_lines)
+  for (const line of input.lines) {
+    const balanceNum = Number(line.balance);
+    const displayCurrency = formatCurrencyCode(line.currency);
+    const frozen = Boolean(line.freeze || line.freeze_peer);
+    const id = `trustline:${line.currency}:${line.account}`;
+
+    if (balanceNum === 0) {
+      if (frozen) {
+        items.push({
+          id,
+          category: 'protected',
+          title: `Frozen Trustline: ${displayCurrency}`,
+          description: `Zero-balance trustline with ${line.account}, but frozen by issuer.`,
+          reclaimableReserveXrp: 0,
+          reclaimablePrincipalXrp: 0,
+          defaultSelected: false,
+          canAutoReclaim: false,
+          warning: 'Frozen trustlines cannot be removed until unfrozen by the issuer.',
+          meta: {
+            currency: line.currency,
+            displayCurrency,
+            issuer: line.account,
+            balance: line.balance,
+            limit: line.limit,
+            noRipple: Boolean(line.no_ripple),
+            frozen: true,
+            ledgerEntryType: 'RippleState'
+          }
+        });
+      } else {
+        items.push({
+          id,
+          category: 'empty_trustline',
+          title: `Empty Trustline: ${displayCurrency}`,
+          description: `Zero balance (limit ${line.limit}) with issuer ${line.account}. Safe to remove.`,
+          reclaimableReserveXrp: inc,
+          reclaimablePrincipalXrp: 0,
+          defaultSelected: true,
+          canAutoReclaim: true,
+          meta: {
+            currency: line.currency,
+            displayCurrency,
+            issuer: line.account,
+            balance: line.balance,
+            limit: line.limit,
+            noRipple: Boolean(line.no_ripple),
+            frozen: false,
+            ledgerEntryType: 'RippleState'
+          }
+        });
+      }
+    } else if (balanceNum > 0) {
+      if (frozen) {
+        items.push({
+          id,
+          category: 'protected',
+          title: `Frozen Token Balance: ${line.balance} ${displayCurrency}`,
+          description: `Held with issuer ${line.account} (frozen).`,
+          reclaimableReserveXrp: 0,
+          reclaimablePrincipalXrp: 0,
+          defaultSelected: false,
+          canAutoReclaim: false,
+          warning: 'Frozen token balance cannot be transferred or cleared.',
+          meta: {
+            currency: line.currency,
+            displayCurrency,
+            issuer: line.account,
+            balance: line.balance,
+            limit: line.limit,
+            noRipple: Boolean(line.no_ripple),
+            frozen: true,
+            ledgerEntryType: 'RippleState'
+          }
+        });
+      } else {
+        items.push({
+          id,
+          category: 'dust_trustline',
+          title: `Token Balance: ${line.balance} ${displayCurrency}`,
+          description: `Non-zero balance with issuer ${line.account}. Optional: return dust to issuer & close trustline to reclaim ${inc} XRP reserve.`,
+          reclaimableReserveXrp: inc,
+          reclaimablePrincipalXrp: 0,
+          defaultSelected: false,
+          canAutoReclaim: true,
+          warning: 'Returning dust to the issuer permanently forfeits this token balance in exchange for unlocking the XRP owner reserve. Only select worthless/unwanted dust.',
+          meta: {
+            currency: line.currency,
+            displayCurrency,
+            issuer: line.account,
+            balance: line.balance,
+            limit: line.limit,
+            noRipple: Boolean(line.no_ripple),
+            frozen: false,
+            ledgerEntryType: 'RippleState'
+          }
+        });
+      }
+    } else {
+      // Negative balance means this account is the issuer of that IOU
+      items.push({
+        id,
+        category: 'protected',
+        title: `Issued Trustline: ${displayCurrency} (${line.balance})`,
+        description: `Counterparty ${line.account} holds your issued token.`,
+        reclaimableReserveXrp: 0,
+        reclaimablePrincipalXrp: 0,
+        defaultSelected: false,
+        canAutoReclaim: false,
+        meta: {
+          currency: line.currency,
+          displayCurrency,
+          issuer: line.account,
+          balance: line.balance,
+          limit: line.limit,
+          ledgerEntryType: 'RippleState'
+        }
+      });
+    }
+  }
+
+  // 2. Classify Non-Trustline Account Objects
+  for (const obj of input.objects) {
+    const type = obj.LedgerEntryType;
+    if (type === 'RippleState') continue; // Already handled via account_lines
+
+    if (type === 'Offer') {
+      const seq = Number(obj.Sequence ?? 0);
+      items.push({
+        id: `offer:${seq}:${obj.index}`,
+        category: 'open_offer',
+        title: `Open DEX Offer #${seq}`,
+        description: `Active orderbook offer occupying ${inc} XRP owner reserve.`,
+        reclaimableReserveXrp: inc,
+        reclaimablePrincipalXrp: 0,
+        defaultSelected: false,
+        canAutoReclaim: seq > 0,
+        warning: 'Canceling an open DEX offer removes it from the orderbook. Verify you no longer want this limit order.',
+        meta: {
+          ledgerIndex: obj.index,
+          offerSequence: seq,
+          ledgerEntryType: 'Offer'
+        }
+      });
+      continue;
+    }
+
+    if (type === 'Check') {
+      const checkAccount = String(obj.Account ?? '');
+      const expiration = typeof obj.Expiration === 'number' ? obj.Expiration : undefined;
+      const isExpired = expiration !== undefined && expiration <= rippleNow;
+      const isSender = checkAccount === input.address;
+
+      if (isExpired || isSender) {
+        items.push({
+          id: `check:${obj.index}`,
+          category: 'expired_check',
+          title: isExpired ? 'Expired Check' : 'Unclaimed Outgoing Check',
+          description: isExpired
+            ? `Expired on ${rippleEpochToIso(expiration!)} — safe to cancel and reclaim ${inc} XRP reserve.`
+            : `Outgoing check to ${String(obj.Destination ?? 'unknown')} not yet cashed. Canceling reclaims ${inc} XRP reserve.`,
+          reclaimableReserveXrp: isSender ? inc : 0,
+          reclaimablePrincipalXrp: 0,
+          defaultSelected: isExpired,
+          canAutoReclaim: true,
+          warning: isExpired
+            ? undefined
+            : 'This outgoing Check has not expired yet. Cancel only if you no longer want the recipient to cash it.',
+          meta: {
+            ledgerIndex: obj.index,
+            checkId: obj.index,
+            expirationRipple: expiration,
+            ledgerEntryType: 'Check'
+          }
+        });
+      } else {
+        items.push({
+          id: `check:${obj.index}`,
+          category: 'protected',
+          title: 'Active Incoming Check',
+          description: `Incoming check from ${checkAccount} (not expired).`,
+          reclaimableReserveXrp: 0,
+          reclaimablePrincipalXrp: 0,
+          defaultSelected: false,
+          canAutoReclaim: false,
+          meta: {
+            ledgerIndex: obj.index,
+            checkId: obj.index,
+            expirationRipple: expiration,
+            ledgerEntryType: 'Check'
+          }
+        });
+      }
+      continue;
+    }
+
+    if (type === 'Escrow') {
+      const owner = String(obj.Account ?? '');
+      const dest = String(obj.Destination ?? '');
+      const amountDrops = typeof obj.Amount === 'string' ? obj.Amount : '0';
+      const amountXrp = dropsToXrpNumber(amountDrops);
+      const finishAfter = typeof obj.FinishAfter === 'number' ? obj.FinishAfter : undefined;
+      const cancelAfter = typeof obj.CancelAfter === 'number' ? obj.CancelAfter : undefined;
+      const hasCondition = typeof obj.Condition === 'string' && obj.Condition.length > 0;
+      const escrowSeq = input.escrowSequences?.[obj.index];
+
+      const isCancelable = cancelAfter !== undefined && cancelAfter <= rippleNow;
+      const isFinishable =
+        !isCancelable &&
+        !hasCondition &&
+        finishAfter !== undefined &&
+        finishAfter <= rippleNow &&
+        dest === input.address;
+
+      if (isCancelable) {
+        items.push({
+          id: `escrow:${obj.index}`,
+          category: 'cancelable_escrow',
+          title: `Expired Escrow (${amountXrp} XRP)`,
+          description: `CancelAfter passed (${rippleEpochToIso(cancelAfter!)}). Canceling returns ${amountXrp} XRP + ${owner === input.address ? inc : 0} XRP reserve.`,
+          reclaimableReserveXrp: owner === input.address ? inc : 0,
+          reclaimablePrincipalXrp: owner === input.address ? amountXrp : 0,
+          defaultSelected: escrowSeq !== undefined,
+          canAutoReclaim: escrowSeq !== undefined,
+          warning:
+            escrowSeq === undefined
+              ? 'Could not resolve original EscrowCreate sequence from history; cancel manually.'
+              : undefined,
+          meta: {
+            ledgerIndex: obj.index,
+            escrowOwner: owner,
+            escrowSequence: escrowSeq,
+            escrowAmountDrops: amountDrops,
+            expirationRipple: cancelAfter,
+            ledgerEntryType: 'Escrow'
+          }
+        });
+      } else if (isFinishable) {
+        items.push({
+          id: `escrow:${obj.index}`,
+          category: 'claimable_escrow',
+          title: `Claimable Escrow (${amountXrp} XRP)`,
+          description: `FinishAfter passed (${rippleEpochToIso(finishAfter!)}). Finishing releases ${amountXrp} XRP to your account.`,
+          reclaimableReserveXrp: owner === input.address ? inc : 0,
+          reclaimablePrincipalXrp: amountXrp,
+          defaultSelected: escrowSeq !== undefined,
+          canAutoReclaim: escrowSeq !== undefined,
+          warning:
+            escrowSeq === undefined
+              ? 'Could not resolve original EscrowCreate sequence from history; finish manually.'
+              : undefined,
+          meta: {
+            ledgerIndex: obj.index,
+            escrowOwner: owner,
+            escrowSequence: escrowSeq,
+            escrowAmountDrops: amountDrops,
+            ledgerEntryType: 'Escrow'
+          }
+        });
+      } else {
+        items.push({
+          id: `escrow:${obj.index}`,
+          category: 'protected',
+          title: `Active Locked Escrow (${amountXrp} XRP)`,
+          description: hasCondition
+            ? 'Crypto-condition escrow (requires fulfillment secret).'
+            : `Locked until ${finishAfter ? rippleEpochToIso(finishAfter) : 'future date'}.`,
+          reclaimableReserveXrp: 0,
+          reclaimablePrincipalXrp: 0,
+          defaultSelected: false,
+          canAutoReclaim: false,
+          meta: {
+            ledgerIndex: obj.index,
+            escrowOwner: owner,
+            escrowAmountDrops: amountDrops,
+            ledgerEntryType: 'Escrow'
+          }
+        });
+      }
+      continue;
+    }
+
+    if (type === 'NFTokenOffer') {
+      const expiration = typeof obj.Expiration === 'number' ? obj.Expiration : undefined;
+      const isExpired = expiration !== undefined && expiration <= rippleNow;
+      items.push({
+        id: `nftoffer:${obj.index}`,
+        category: 'nft_offer',
+        title: isExpired ? 'Expired NFT Offer' : 'Open NFT Offer',
+        description: isExpired
+          ? `Expired on ${rippleEpochToIso(expiration!)} — safe to cancel and reclaim ${inc} XRP reserve.`
+          : `Active NFT offer occupying ${inc} XRP owner reserve.`,
+        reclaimableReserveXrp: inc,
+        reclaimablePrincipalXrp: 0,
+        defaultSelected: isExpired,
+        canAutoReclaim: true,
+        warning: isExpired
+          ? undefined
+          : 'This NFT offer has not expired yet. Cancel only if you no longer want it live.',
+        meta: {
+          ledgerIndex: obj.index,
+          nftOfferId: obj.index,
+          expirationRipple: expiration,
+          ledgerEntryType: 'NFTokenOffer'
+        }
+      });
+      continue;
+    }
+
+    // All other objects (SignerList, Ticket, NFTokenPage, DID, Credential, MPToken, etc.)
+    items.push({
+      id: `protected:${type}:${obj.index}`,
+      category: 'protected',
+      title: `Protected Object: ${type}`,
+      description: `Managed ledger object occupying ${inc} XRP owner reserve (not auto-swept).`,
+      reclaimableReserveXrp: 0,
+      reclaimablePrincipalXrp: 0,
+      defaultSelected: false,
+      canAutoReclaim: false,
+      meta: {
+        ledgerIndex: obj.index,
+        ledgerEntryType: type
+      }
+    });
+  }
+
+  const totalBalanceXrp = dropsToXrpNumber(input.balanceDrops);
+  const ownerReserveTotalXrp = roundXrp(input.ownerCount * inc);
+  const totalReserveXrp = roundXrp(input.baseReserveXrp + ownerReserveTotalXrp);
+  const spendableXrp = roundXrp(Math.max(0, totalBalanceXrp - totalReserveXrp));
+
+  const reclaimableReserveXrp = roundXrp(
+    items.reduce((acc, item) => acc + (item.canAutoReclaim ? item.reclaimableReserveXrp : 0), 0)
+  );
+  const reclaimablePrincipalXrp = roundXrp(
+    items.reduce((acc, item) => acc + (item.canAutoReclaim ? item.reclaimablePrincipalXrp : 0), 0)
+  );
+  const totalReclaimableXrp = roundXrp(reclaimableReserveXrp + reclaimablePrincipalXrp);
+  const defaultSelectedReclaimableXrp = roundXrp(
+    items.reduce(
+      (acc, item) =>
+        acc +
+        (item.defaultSelected && item.canAutoReclaim
+          ? item.reclaimableReserveXrp + item.reclaimablePrincipalXrp
+          : 0),
+      0
+    )
+  );
+
+  const summary: ReserveSummary = {
+    totalBalanceXrp,
+    baseReserveXrp: input.baseReserveXrp,
+    ownerReserveIncXrp: inc,
+    ownerCount: input.ownerCount,
+    ownerReserveTotalXrp,
+    totalReserveXrp,
+    spendableXrp,
+    reclaimableReserveXrp,
+    reclaimablePrincipalXrp,
+    totalReclaimableXrp,
+    defaultSelectedReclaimableXrp
+  };
+
+  return {
+    address: input.address,
+    network: input.network,
+    endpoint: input.endpoint,
+    scannedAt: new Date().toISOString(),
+    ledgerIndex: input.ledgerIndex,
+    accountSequence: input.accountSequence,
+    defaultRippleEnabled,
+    openLedgerFeeDrops: input.openLedgerFeeDrops,
+    summary,
+    items
+  };
+}
+
+/**
+ * Fetch all paginated account_objects for an XRPL account.
+ */
+async function fetchAllAccountObjects(
+  client: Client,
+  account: string
+): Promise<RawLedgerObject[]> {
+  const all: RawLedgerObject[] = [];
+  let marker: unknown = undefined;
+
+  for (let page = 0; page < 50; page++) {
+    const resp = await client.request({
+      command: 'account_objects',
+      account,
+      ledger_index: 'validated',
+      limit: 400,
+      ...(marker ? { marker } : {})
+    });
+    const objects = (resp.result.account_objects ?? []) as unknown as RawLedgerObject[];
+    all.push(...objects);
+    marker = resp.result.marker;
+    if (!marker) break;
+  }
+
+  return all;
+}
+
+/**
+ * Fetch all paginated account_lines for an XRPL account.
+ */
+async function fetchAllAccountLines(
+  client: Client,
+  account: string
+): Promise<RawAccountLine[]> {
+  const all: RawAccountLine[] = [];
+  let marker: unknown = undefined;
+
+  for (let page = 0; page < 50; page++) {
+    const resp = await client.request({
+      command: 'account_lines',
+      account,
+      ledger_index: 'validated',
+      limit: 400,
+      ...(marker ? { marker } : {})
+    });
+    const lines = (resp.result.lines ?? []) as unknown as RawAccountLine[];
+    all.push(...lines);
+    marker = resp.result.marker;
+    if (!marker) break;
+  }
+
+  return all;
+}
+
+/**
+ * Resolve original EscrowCreate Sequence for claimable/cancelable Escrow objects
+ * via their PreviousTxnID.
+ */
+async function resolveEscrowSequences(
+  client: Client,
+  objects: RawLedgerObject[]
+): Promise<Record<string, number>> {
+  const result: Record<string, number> = {};
+  const escrows = objects.filter((o) => o.LedgerEntryType === 'Escrow');
+
+  for (const escrow of escrows) {
+    const prevTx = typeof escrow.PreviousTxnID === 'string' ? escrow.PreviousTxnID : undefined;
+    if (!prevTx) continue;
+    try {
+      const txResp = await client.request({
+        command: 'tx',
+        transaction: prevTx
+      });
+      const txJson = (txResp.result as unknown as { tx_json?: { Sequence?: number }; Sequence?: number });
+      const seq = txJson.tx_json?.Sequence ?? txJson.Sequence;
+      if (typeof seq === 'number' && seq > 0) {
+        result[escrow.index] = seq;
+      }
+    } catch {
+      // Ignore if archival history isn't available on this node
+    }
+  }
+
+  return result;
+}
+
+export interface ScanAccountOptions {
+  network?: XrplNetwork;
+  customUrl?: string;
+}
+
+/**
+ * Read-only live scan of any XRPL account for trapped owner reserves and dust.
+ */
+export async function scanAccount(
+  address: string,
+  options: ScanAccountOptions = {}
+): Promise<ScanResult> {
+  const trimmed = address.trim();
+  if (!isValidClassicAddressFormat(trimmed)) {
+    throw new Error(`Invalid XRPL classic address: "${address}". Expected an r-address.`);
+  }
+
+  const network = options.network ?? 'mainnet';
+  const { client, endpoint } = await connectXrpl(network, options.customUrl);
+
+  try {
+    const [serverInfoResp, feeResp, accountInfoResp, lines, objects] = await Promise.all([
+      client.request({ command: 'server_info' }),
+      client.request({ command: 'fee' }).catch(() => null),
+      client.request({
+        command: 'account_info',
+        account: trimmed,
+        ledger_index: 'validated'
+      }),
+      fetchAllAccountLines(client, trimmed),
+      fetchAllAccountObjects(client, trimmed)
+    ]);
+
+    const validatedLedger = serverInfoResp.result.info.validated_ledger;
+    const baseReserveXrp = validatedLedger?.reserve_base_xrp ?? 1;
+    const ownerReserveIncXrp = validatedLedger?.reserve_inc_xrp ?? 0.2;
+    const ledgerIndex = validatedLedger?.seq ?? 0;
+
+    const openLedgerFeeDrops = Number(
+      feeResp?.result.drops.open_ledger_fee ??
+        feeResp?.result.drops.base_fee ??
+        DEFAULT_TX_FEE_DROPS
+    );
+
+    const accountData = accountInfoResp.result.account_data;
+    const escrowSequences = await resolveEscrowSequences(client, objects);
+
+    return classifyAccountState({
+      address: trimmed,
+      network,
+      endpoint,
+      ledgerIndex,
+      balanceDrops: accountData.Balance,
+      ownerCount: accountData.OwnerCount,
+      accountSequence: accountData.Sequence,
+      accountFlags: accountData.Flags ?? 0,
+      baseReserveXrp,
+      ownerReserveIncXrp,
+      openLedgerFeeDrops: Number.isFinite(openLedgerFeeDrops)
+        ? openLedgerFeeDrops
+        : DEFAULT_TX_FEE_DROPS,
+      lines,
+      objects,
+      escrowSequences
+    });
+  } finally {
+    await disconnectXrpl(client);
+  }
+}
