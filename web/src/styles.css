@@ -384,3 +384,113 @@ button:disabled {
   color: var(--accent);
   text-decoration: none;
 }
+
+.progress-card {
+  background: rgba(14, 27, 51, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: 14px;
+  padding: 18px 20px;
+  margin-bottom: 18px;
+  box-shadow: 0 10px 28px rgba(14, 165, 233, 0.14);
+}
+
+.progress-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.progress-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 0.98rem;
+  color: var(--text);
+}
+
+.progress-meta {
+  font-size: 0.84rem;
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.spinner {
+  width: 16px;
+  height: 16px;
+  border: 2.5px solid rgba(56, 189, 248, 0.25);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.progress-track {
+  width: 100%;
+  height: 10px;
+  background: #090f1d;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #0ea5e9, #38bdf8, #34d399);
+  background-size: 200% 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+  animation: shimmer 1.6s linear infinite;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+.progress-detail {
+  margin-top: 8px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.progress-log {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  list-style: none;
+  background: #090f1d;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  max-height: 115px;
+  overflow-y: auto;
+  font-size: 0.79rem;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.progress-log li {
+  display: flex;
+  gap: 8px;
+}
+
+.progress-log .pct-tag {
+  color: var(--green);
+  font-weight: 600;
+  min-width: 34px;
+}

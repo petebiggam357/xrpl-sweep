@@ -69,6 +69,12 @@ export interface ReserveSummary {
   defaultSelectedReclaimableXrp: number;
 }
 
+export interface ScanProgress {
+  pct: number;
+  stage: string;
+  detail: string;
+}
+
 export interface ScanResult {
   address: string;
   network: XrplNetwork;

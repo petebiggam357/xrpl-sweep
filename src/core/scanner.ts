@@ -10,6 +10,7 @@ import type {
   DustSwapQuote,
   ReclaimableItem,
   ReserveSummary,
+  ScanProgress,
   ScanResult
 } from './types.js';
 import {
@@ -598,53 +599,87 @@ async function resolveEscrowSequences(
   return result;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('RPC timeout')), ms);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 /**
  * Quote live XRPL AMM + CLOB pathfinding liquidity for positive-balance trustlines
- * using `ripple_path_find` (self-payment from token -> XRP).
+ * using `ripple_path_find` (self-payment from token -> XRP) in parallel batches
+ * with a per-quote timeout so large wallets never stall.
  */
 async function resolveDustSwapQuotes(
   client: Client,
   account: string,
-  lines: RawAccountLine[]
+  lines: RawAccountLine[],
+  onQuoteProgress?: (completed: number, total: number) => void
 ): Promise<Record<string, DustSwapQuote>> {
   const quotes: Record<string, DustSwapQuote> = {};
   const positiveLines = lines
     .filter((l) => Number(l.balance) > 0 && !l.freeze && !l.freeze_peer)
-    .slice(0, 25); // cap RPC calls for very large wallets
+    .slice(0, 20); // cap RPC calls for very large wallets
 
-  for (const line of positiveLines) {
-    const id = `trustline:${line.currency}:${line.account}`;
-    try {
-      const resp = await client.request({
-        command: 'ripple_path_find',
-        source_account: account,
-        destination_account: account,
-        destination_amount: '-1',
-        source_currencies: [{ currency: line.currency, issuer: line.account }]
-      });
+  if (positiveLines.length === 0) return quotes;
 
-      const alts = (resp.result.alternatives ?? []) as Array<{
-        destination_amount?: string;
-        paths_computed?: unknown;
-      }>;
+  const BATCH_SIZE = 5;
+  let completed = 0;
 
-      const best = alts.find(
-        (alt) => typeof alt.destination_amount === 'string' && Number(alt.destination_amount) > 0
-      );
+  for (let i = 0; i < positiveLines.length; i += BATCH_SIZE) {
+    const batch = positiveLines.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (line) => {
+        const id = `trustline:${line.currency}:${line.account}`;
+        try {
+          const resp = await withTimeout(
+            client.request({
+              command: 'ripple_path_find',
+              source_account: account,
+              destination_account: account,
+              destination_amount: '-1',
+              source_currencies: [{ currency: line.currency, issuer: line.account }]
+            }),
+            3500
+          );
 
-      if (best?.destination_amount) {
-        quotes[id] = {
-          hasLiquidity: true,
-          estimatedDrops: best.destination_amount,
-          estimatedXrp: dropsToXrpNumber(best.destination_amount),
-          pathsComputed: best.paths_computed
-        };
-      } else {
-        quotes[id] = { hasLiquidity: false, estimatedDrops: '0', estimatedXrp: 0 };
-      }
-    } catch {
-      quotes[id] = { hasLiquidity: false, estimatedDrops: '0', estimatedXrp: 0 };
-    }
+          const alts = (resp.result.alternatives ?? []) as Array<{
+            destination_amount?: string;
+            paths_computed?: unknown;
+          }>;
+
+          const best = alts.find(
+            (alt) =>
+              typeof alt.destination_amount === 'string' && Number(alt.destination_amount) > 0
+          );
+
+          if (best?.destination_amount) {
+            quotes[id] = {
+              hasLiquidity: true,
+              estimatedDrops: best.destination_amount,
+              estimatedXrp: dropsToXrpNumber(best.destination_amount),
+              pathsComputed: best.paths_computed
+            };
+          } else {
+            quotes[id] = { hasLiquidity: false, estimatedDrops: '0', estimatedXrp: 0 };
+          }
+        } catch {
+          quotes[id] = { hasLiquidity: false, estimatedDrops: '0', estimatedXrp: 0 };
+        } finally {
+          completed++;
+          onQuoteProgress?.(completed, positiveLines.length);
+        }
+      })
+    );
   }
 
   return quotes;
@@ -700,6 +735,7 @@ async function fetchOnLedgerXrpUsdPrice(
 export interface ScanAccountOptions {
   network?: XrplNetwork;
   customUrl?: string;
+  onProgress?: (progress: ScanProgress) => void;
 }
 
 /**
@@ -714,18 +750,41 @@ export async function scanAccount(
     throw new Error(`Invalid XRPL classic address: "${address}". Expected an r-address.`);
   }
 
+  const emit = (pct: number, stage: string, detail: string) => {
+    options.onProgress?.({ pct, stage, detail });
+  };
+
   const network = options.network ?? 'mainnet';
+  emit(10, 'Connecting to XRPL', `Opening WebSocket connection to ${network.toUpperCase()}...`);
   const { client, endpoint } = await connectXrpl(network, options.customUrl);
 
   try {
-    const [serverInfoResp, feeResp, accountInfoResp, lines, objects] = await Promise.all([
+    emit(25, 'Connected to ledger', `Connected to ${endpoint}. Reading server reserves & account info...`);
+
+    let accountInfoResp;
+    const [serverInfoResp, feeResp, acctRes] = await Promise.all([
       client.request({ command: 'server_info' }),
       client.request({ command: 'fee' }).catch(() => null),
-      client.request({
-        command: 'account_info',
-        account: trimmed,
-        ledger_index: 'validated'
-      }),
+      client
+        .request({
+          command: 'account_info',
+          account: trimmed,
+          ledger_index: 'validated'
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('actNotFound') || msg.includes('Account not found')) {
+            throw new Error(
+              `Account ${trimmed} was not found on ${network.toUpperCase()}. Make sure it is activated (funded with at least 1 XRP) or switch networks.`
+            );
+          }
+          throw err;
+        })
+    ]);
+    accountInfoResp = acctRes;
+
+    emit(45, 'Scanning ledger objects', 'Fetching all trustlines (account_lines) and owner objects (account_objects)...');
+    const [lines, objects] = await Promise.all([
       fetchAllAccountLines(client, trimmed),
       fetchAllAccountObjects(client, trimmed)
     ]);
@@ -742,13 +801,32 @@ export async function scanAccount(
     );
 
     const accountData = accountInfoResp.result.account_data;
+    const positiveLineCount = lines.filter(
+      (l) => Number(l.balance) > 0 && !l.freeze && !l.freeze_peer
+    ).length;
+
+    emit(
+      65,
+      'Analyzing liquidity & escrows',
+      `Found ${lines.length} trustlines and ${objects.length} ledger objects. Checking AMM/CLOB quotes (${Math.min(positiveLineCount, 20)} tokens) & spot rate...`
+    );
+
     const [escrowSequences, dustQuotes, spotRate] = await Promise.all([
       resolveEscrowSequences(client, objects),
-      resolveDustSwapQuotes(client, trimmed, lines),
+      resolveDustSwapQuotes(client, trimmed, lines, (done, total) => {
+        const pct = 68 + Math.round((done / Math.max(1, total)) * 27);
+        emit(
+          pct,
+          'Quoting AMM/CLOB liquidity',
+          `Checked ${done}/${total} non-zero token balances for XRP swap paths...`
+        );
+      }),
       fetchOnLedgerXrpUsdPrice(client, network)
     ]);
 
-    return classifyAccountState({
+    emit(98, 'Computing reserve breakdown', 'Finalizing reclaimable XRP summary...');
+
+    const result = classifyAccountState({
       address: trimmed,
       network,
       endpoint,
@@ -769,6 +847,9 @@ export async function scanAccount(
       xrpUsdPrice: spotRate.price,
       xrpUsdSource: spotRate.source
     });
+
+    emit(100, 'Scan complete', `Audit ready for ${trimmed}.`);
+    return result;
   } finally {
     await disconnectXrpl(client);
   }

@@ -101,6 +101,12 @@ interface SavedWallet {
   lastReclaimableXrp?: number;
 }
 
+interface ScanProgress {
+  pct: number;
+  stage: string;
+  detail: string;
+}
+
 const MAINTAINER_TIP_ADDRESS = 'rNTfyfJaYFbcqSwTKxNwTC322zFziC5LiE';
 const WATCH_BOOK_KEY = 'xrpl-sweep:watch-wallets:v1';
 
@@ -119,6 +125,9 @@ export default function App() {
   const [address, setAddress] = useState('');
   const [network, setNetwork] = useState<XrplNetwork>('mainnet');
   const [scanning, setScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [scanLog, setScanLog] = useState<ScanProgress[]>([]);
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [demoLoading, setDemoLoading] = useState(false);
   const [demoNotice, setDemoNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -166,6 +175,17 @@ export default function App() {
     }
   }, [watchBook]);
 
+  // Live elapsed timer whenever scanning, creating demo, or executing
+  useEffect(() => {
+    if (!scanning && !demoLoading && !executing) return;
+    const started = Date.now();
+    setElapsedSec(0);
+    const interval = setInterval(() => {
+      setElapsedSec((Date.now() - started) / 1000);
+    }, 100);
+    return () => clearInterval(interval);
+  }, [scanning, demoLoading, executing]);
+
   async function runScan(targetAddress: string, targetNetwork: XrplNetwork, preserveResult = false) {
     setError(null);
     if (!preserveResult) {
@@ -176,15 +196,67 @@ export default function App() {
       setMainnetConfirm('');
     }
     setScanning(true);
+    const initialProgress: ScanProgress = {
+      pct: 5,
+      stage: 'Starting wallet audit',
+      detail: `Preparing ${targetNetwork.toUpperCase()} scan for ${targetAddress.trim()}...`
+    };
+    setScanProgress(initialProgress);
+    setScanLog([initialProgress]);
 
     try {
-      const resp = await fetch('/api/scan', {
+      const resp = await fetch('/api/scan/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ address: targetAddress.trim(), network: targetNetwork })
       });
-      const data: ScanResult = await resp.json();
-      if (!resp.ok) throw new Error((data as unknown as { error?: string }).error || 'Scan failed');
+
+      if (!resp.ok) {
+        const errBody = await resp.json().catch(() => ({}));
+        throw new Error(errBody.error || `Scan failed (${resp.status})`);
+      }
+
+      if (!resp.body) {
+        throw new Error('Streaming response unavailable.');
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let finalData: ScanResult | null = null;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          const evt = JSON.parse(line) as {
+            type: 'progress' | 'result' | 'error';
+            progress?: ScanProgress;
+            data?: ScanResult;
+            error?: string;
+          };
+          if (evt.type === 'progress' && evt.progress) {
+            setScanProgress(evt.progress);
+            setScanLog((prev) => [...prev, evt.progress!]);
+          } else if (evt.type === 'result' && evt.data) {
+            finalData = evt.data;
+          } else if (evt.type === 'error') {
+            throw new Error(evt.error || 'Scan failed');
+          }
+        }
+      }
+
+      if (!finalData) {
+        throw new Error('Scan ended without returning account data.');
+      }
+
+      const data = finalData;
       setScan(data);
       const defaults = data.items
         .filter((i) => i.canAutoReclaim && i.defaultSelected)
@@ -484,7 +556,7 @@ export default function App() {
       <div className="header">
         <div className="brand">
           <h1>
-            xrpl-sweep <span className="badge">v0.2.0 • Open Source • Local-First</span>
+            xrpl-sweep <span className="badge">v0.2.1 • Open Source • Local-First</span>
           </h1>
           <p className="subtitle">
             Reclaim trapped XRP reserves, auto-swap liquid dust via AMM/CLOB, remove empty MPTs,
@@ -508,6 +580,61 @@ export default function App() {
           style={{ marginTop: 0, marginBottom: 16, borderColor: 'rgba(52, 211, 153, 0.45)' }}
         >
           <strong>Testnet Demo Ready:</strong> {demoNotice}
+        </div>
+      )}
+
+      {(scanning || demoLoading || executing) && (
+        <div className="progress-card" role="status" aria-live="polite">
+          <div className="progress-header">
+            <div className="progress-title">
+              <span className="spinner" />
+              <span>
+                {demoLoading
+                  ? 'Creating & funding Testnet demo wallet...'
+                  : executing
+                    ? `Broadcasting sweep transactions on ${network.toUpperCase()}...`
+                    : scanProgress?.stage || 'Scanning XRPL wallet...'}
+              </span>
+            </div>
+            <div className="progress-meta">
+              {scanning && scanProgress ? `${scanProgress.pct}% • ` : ''}
+              {elapsedSec.toFixed(1)}s
+            </div>
+          </div>
+
+          <div className="progress-track">
+            <div
+              className="progress-fill"
+              style={{
+                width: `${
+                  scanning && scanProgress
+                    ? Math.max(8, scanProgress.pct)
+                    : demoLoading || executing
+                      ? 65
+                      : 100
+                }%`
+              }}
+            />
+          </div>
+
+          <div className="progress-detail">
+            {demoLoading
+              ? 'Requesting XRP from the XRPL Testnet Faucet and creating sample empty trustlines, an open offer, and a short-expiry check...'
+              : executing
+                ? 'Signing locally in memory and waiting for validated XRPL ledger consensus (~3–5s per transaction)...'
+                : scanProgress?.detail || 'Querying XRPL ledger state...'}
+          </div>
+
+          {scanning && scanLog.length > 0 && (
+            <ul className="progress-log">
+              {scanLog.slice(-5).map((entry, idx) => (
+                <li key={`${entry.pct}-${idx}`}>
+                  <span className="pct-tag">{entry.pct}%</span>
+                  <span>{entry.detail}</span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
@@ -1129,7 +1256,7 @@ export default function App() {
       )}
 
       <div className="footer">
-        xrpl-sweep v0.2.0 is 100% open-source (MIT) &amp; runs locally on 127.0.0.1. Optional XRP
+        xrpl-sweep v0.2.1 is 100% open-source (MIT) &amp; runs locally on 127.0.0.1. Optional XRP
         donations: <span className="mono">{MAINTAINER_TIP_ADDRESS}</span>
       </div>
     </div>

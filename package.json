@@ -1,6 +1,6 @@
 {
   "name": "xrpl-sweep",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "petebiggam357",
   "description": "Open-source, cross-platform XRPL Reserve & Dust Sweeper — scan wallets for trapped XRP reserves, auto-swap liquid dust via AMM/CLOB, sign with Xaman QR or locally, and reclaim locked XRP.",
   "license": "MIT",

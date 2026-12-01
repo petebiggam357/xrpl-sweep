@@ -142,6 +142,48 @@ export function startLocalServer(
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/scan/stream') {
+        const body = await readJsonBody<{
+          address?: string;
+          network?: XrplNetwork;
+          customUrl?: string;
+        }>(req);
+
+        if (!body.address) {
+          sendJson(res, 400, { error: 'Missing required field: address' });
+          return;
+        }
+
+        setSecurityHeaders(res);
+        res.writeHead(200, {
+          'Content-Type': 'application/x-ndjson; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'X-Accel-Buffering': 'no'
+        });
+        res.flushHeaders?.();
+
+        const writeEvent = (payload: unknown) => {
+          if (!res.writableEnded) {
+            res.write(`${JSON.stringify(payload)}\n`);
+          }
+        };
+
+        try {
+          const result = await scanAccount(body.address, {
+            network: parseNetwork(body.network),
+            customUrl: body.customUrl,
+            onProgress: (progress) => writeEvent({ type: 'progress', progress })
+          });
+          writeEvent({ type: 'result', data: result });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          writeEvent({ type: 'error', error: message });
+        } finally {
+          if (!res.writableEnded) res.end();
+        }
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/plan') {
         const body = await readJsonBody<{
           scan?: Parameters<typeof buildSweepPlan>[0];

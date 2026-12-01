@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/petebiggam357/xrpl-sweep/releases"><img src="https://img.shields.io/badge/version-0.2.0-38bdf8?style=for-the-badge" alt="Version" /></a>
+  <a href="https://github.com/petebiggam357/xrpl-sweep/releases"><img src="https://img.shields.io/badge/version-0.2.1-38bdf8?style=for-the-badge" alt="Version" /></a>
   <a href="https://github.com/petebiggam357/xrpl-sweep/actions"><img src="https://img.shields.io/badge/platforms-Linux%20%E2%80%A2%20Windows%20%E2%80%A2%20macOS-34d399?style=for-the-badge" alt="Platforms" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/custody-Zero%20Custody%20%E2%80%A2%20Local--First-a78bfa?style=for-the-badge" alt="Security" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=for-the-badge" alt="License" /></a>
@@ -36,9 +36,9 @@ Pre-built cross-platform desktop installers are built automatically via GitHub A
 
 | Operating System | Artifact Filename | Format |
 | :--- | :--- | :--- |
-| **Linux (x86_64)** | `xrpl-sweep-0.2.0-linux-x86_64.AppImage` | Portable AppImage (`chmod +x` & run) |
-| **Windows (x64)** | `xrpl-sweep-0.2.0-win-x64.exe` | NSIS Desktop Installer |
-| **macOS (Universal: Apple Silicon + Intel)** | `xrpl-sweep-0.2.0-macos-universal.dmg` | Native Universal macOS Disk Image |
+| **Linux (x86_64)** | `xrpl-sweep-0.2.1-linux-x86_64.AppImage` | Portable AppImage (`chmod +x` & run) |
+| **Windows (x64)** | `xrpl-sweep-0.2.1-win-x64.exe` | NSIS Desktop Installer |
+| **macOS (Universal: Apple Silicon + Intel)** | `xrpl-sweep-0.2.1-macos-universal.dmg` | Native Universal macOS Disk Image |
 
 > Every release includes a `SHA256SUMS.txt` file so you can cryptographically verify your download before running it.
 
@@ -48,7 +48,7 @@ Pre-built cross-platform desktop installers are built automatically via GitHub A
 
 | Capability | How It Works |
 | :--- | :--- |
-| **Live Dynamic Reserve Audit** | Queries `reserve_base_xrp` and `reserve_inc_xrp` live from `server_info` (never hardcoded) and paginates all `account_lines` and `account_objects`. |
+| **Live Dynamic Reserve Audit & Streaming Progress** | Queries `reserve_base_xrp` and `reserve_inc_xrp` live from `server_info`, streams real-time scan progress (`0% → 100%`) with an animated progress bar, elapsed timer, and step log, and runs parallel AMM/CLOB dust quotes with per-quote timeouts so large wallets never stall. |
 | **Safe Empty Trustline & `MPTokensV1` Removal** | Automatically sets `tfSetNoRipple`/`tfClearNoRipple` based on `lsfDefaultRipple` for trustlines, and emits `MPTokenAuthorize` (`tfMPTUnauthorize`) for zero-balance `XLS-33` MPTokens. |
 | **AMM / CLOB Dust Auto-Swap + `DeliverMin` Slippage Guard** | Quotes `ripple_path_find` against XRPL's native AMM + CLOB orderbook. Liquid dust auto-swaps to XRP via `tfPartialPayment` with configurable **`DeliverMin` slippage floor (1%–10%)** before closing the trustline; illiquid dust falls back cleanly to returning dust to the issuer. |
 | **`AccountDelete` Base-Reserve Reclaim Mode** | Guided opt-in flow for abandoned wallets: cleans objects and appends `AccountDelete` (with optional Destination Tag) to sweep the final Base Reserve to your primary wallet. |
@@ -116,9 +116,9 @@ node dist/cli/index.js execute rYourClassicAddress --tip 2 --live
 
 ### 3. Build Native Desktop Installers Locally
 ```bash
-npm run dist:linux   # -> release/xrpl-sweep-0.2.0-linux-x86_64.AppImage
-npm run dist:win     # -> release/xrpl-sweep-0.2.0-win-x64.exe
-npm run dist:mac     # -> release/xrpl-sweep-0.2.0-macos-universal.dmg
+npm run dist:linux   # -> release/xrpl-sweep-0.2.1-linux-x86_64.AppImage
+npm run dist:win     # -> release/xrpl-sweep-0.2.1-win-x64.exe
+npm run dist:mac     # -> release/xrpl-sweep-0.2.1-macos-universal.dmg
 ```
 
 ---

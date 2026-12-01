@@ -1,5 +1,5 @@
 export const APP_NAME = 'xrpl-sweep';
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.2.1';
 
 /**
  * Maintainer tip / donation XRPL address (Classic address, no Destination Tag required).
