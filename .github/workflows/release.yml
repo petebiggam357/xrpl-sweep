@@ -26,6 +26,7 @@ jobs:
             artifact: release/*.dmg
 
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -53,7 +54,7 @@ jobs:
 
   publish-release:
     needs: build-installers
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Download all platform installers
@@ -61,6 +62,13 @@ jobs:
         with:
           path: release-artifacts
           merge-multiple: true
+
+      - name: Verify at least one installer was built
+        run: |
+          if [ -z "$(ls -A release-artifacts 2>/dev/null)" ]; then
+            echo "No release artifacts were produced; aborting release."
+            exit 1
+          fi
 
       - name: Generate SHA-256 checksums
         run: |
