@@ -3,29 +3,30 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/petebiggam357/xrpl-sweep/releases"><img src="https://img.shields.io/badge/version-0.1.0-38bdf8?style=for-the-badge" alt="Version" /></a>
+  <a href="https://github.com/petebiggam357/xrpl-sweep/releases"><img src="https://img.shields.io/badge/version-0.2.0-38bdf8?style=for-the-badge" alt="Version" /></a>
   <a href="https://github.com/petebiggam357/xrpl-sweep/actions"><img src="https://img.shields.io/badge/platforms-Linux%20%E2%80%A2%20Windows%20%E2%80%A2%20macOS-34d399?style=for-the-badge" alt="Platforms" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/custody-Zero%20Custody%20%E2%80%A2%20Local--First-a78bfa?style=for-the-badge" alt="Security" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=for-the-badge" alt="License" /></a>
 </p>
 
 <p align="center">
-  <strong>Reclaim trapped XRP owner reserves &amp; sweep unwanted token dust safely.</strong><br/>
-  Desktop App (<code>.AppImage</code>, <code>.exe</code>, <code>.dmg</code>) • Loopback Web UI • Cross-Platform CLI • Xaman QR Signing • AMM/CLOB Auto-Swap
+  <strong>Reclaim trapped XRP owner reserves, remove empty MPTokens, &amp; auto-swap liquid dust safely.</strong><br/>
+  Desktop App (<code>.AppImage</code>, <code>.exe</code>, <code>.dmg</code>) • Watch-Only Multi-Wallet • Xaman Auto-Advance QR • Ledger WebHID • CLI
 </p>
 
 ---
 
 ## Why `xrpl-sweep`?
 
-Every trustline, open DEX offer, check, escrow, and NFT offer on the XRP Ledger locks an **owner reserve** (dynamically set by XRPL validators, e.g., `0.2 XRP` per object). Over time, active wallets quietly accumulate **2–20+ XRP** trapped in:
+Every trustline, MPToken, open DEX offer, check, escrow, and NFT offer on the XRP Ledger locks an **owner reserve** (dynamically governed by XRPL validators, e.g., `0.2 XRP` per object). Over time, active wallets quietly accumulate **2–20+ XRP** trapped in:
 
-- Forgotten **zero-balance trustlines** from old airdrops or tokens
-- Tiny **dust token balances** (some liquid on XRPL's AMM/CLOB, others dead)
+- Forgotten **zero-balance trustlines** & **empty `MPTokensV1` (`XLS-33`)** objects
+- Tiny **dust token balances** (some liquid on XRPL's native AMM/CLOB, others dead)
 - **Expired Checks** and **claimable or expired Escrows**
 - **Stale DEX Offers** and **expired NFT Offers**
+- Abandoned wallets still holding a **Base Reserve** reclaimable via `AccountDelete`
 
-**`xrpl-sweep`** scans every object on your account, quotes live AMM/CLOB XRP liquidity for dust tokens, and builds a deterministic, human-auditable sweep plan you can sign with **Xaman QR**, an **unsigned air-gapped bundle**, or **ephemeral local signing**—with **zero custody** and **zero hidden fees**.
+**`xrpl-sweep`** scans every object on your account, quotes live AMM/CLOB XRP liquidity with **`DeliverMin` slippage protection**, shows live **on-ledger XRP/RLUSD USD value** (zero third-party tracking), and lets you sign hands-free with **Xaman QR**, **Ledger WebHID**, **unsigned air-gapped export**, or **ephemeral local signing**.
 
 ---
 
@@ -35,9 +36,9 @@ Pre-built cross-platform desktop installers are built automatically via GitHub A
 
 | Operating System | Artifact Filename | Format |
 | :--- | :--- | :--- |
-| **Linux (x86_64)** | `xrpl-sweep-0.1.0-linux-x86_64.AppImage` | Portable AppImage (`chmod +x` & run) |
-| **Windows (x64)** | `xrpl-sweep-0.1.0-win-x64.exe` | NSIS Desktop Installer |
-| **macOS (Apple Silicon / Intel)** | `xrpl-sweep-0.1.0-macos-arm64.dmg` / `x64.dmg` | Native macOS Disk Image |
+| **Linux (x86_64)** | `xrpl-sweep-0.2.0-linux-x86_64.AppImage` | Portable AppImage (`chmod +x` & run) |
+| **Windows (x64)** | `xrpl-sweep-0.2.0-win-x64.exe` | NSIS Desktop Installer |
+| **macOS (Universal: Apple Silicon + Intel)** | `xrpl-sweep-0.2.0-macos-universal.dmg` | Native Universal macOS Disk Image |
 
 > Every release includes a `SHA256SUMS.txt` file so you can cryptographically verify your download before running it.
 
@@ -48,14 +49,14 @@ Pre-built cross-platform desktop installers are built automatically via GitHub A
 | Capability | How It Works |
 | :--- | :--- |
 | **Live Dynamic Reserve Audit** | Queries `reserve_base_xrp` and `reserve_inc_xrp` live from `server_info` (never hardcoded) and paginates all `account_lines` and `account_objects`. |
-| **Safe Empty Trustline Removal** | Automatically selects `tfSetNoRipple` or `tfClearNoRipple` based on the account's `lsfDefaultRipple` flag so zero-balance trustlines actually delete and free owner reserves. |
-| **AMM / CLOB Dust Auto-Swap** | Queries `ripple_path_find` against XRPL's native AMM + CLOB orderbook. Liquid dust auto-swaps to XRP via `tfPartialPayment` self-payment before closing the trustline; illiquid dust cleanly falls back to returning dust to the issuer so the XRP reserve is still reclaimed. |
-| **Xaman (XUMM) QR & Air-Gapped Signing** | Step through every transaction with a scannable QR code—supports both **live Xaman mobile push/QR** (with optional free Xaman API keys) and **offline canonical `tx_json` QR codes** for cold wallets. |
-| **Expired Checks & Escrows** | Identifies expired/outgoing `Check` objects (`CheckCancel`), finished `Escrow` objects (`EscrowFinish`), and expired `Escrow` objects (`EscrowCancel`, resolving original `OfferSequence` from ledger history). |
-| **Batched NFT Offer Cleanup** | Combines multiple selected `NFTokenOffer` objects into a single `NFTokenCancelOffer` transaction to minimize network fees. |
-| **Stale DEX Offer Cancellation** | Opt-in cancellation of forgotten orderbook `Offer` objects (`OfferCancel`). |
-| **Protected Object Transparency** | Reports `SignerList`, `Ticket`, `DID`, `Credential`, `MPToken`, `NFTokenPage`, frozen trustlines, and active escrows so 100% of your owner reserve is explained. |
-| **Cross-Platform Desktop + CLI** | Run as a hardened Electron desktop app, a local loopback Web UI (`127.0.0.1`), or a scriptable terminal CLI on Linux, macOS, and Windows. |
+| **Safe Empty Trustline & `MPTokensV1` Removal** | Automatically sets `tfSetNoRipple`/`tfClearNoRipple` based on `lsfDefaultRipple` for trustlines, and emits `MPTokenAuthorize` (`tfMPTUnauthorize`) for zero-balance `XLS-33` MPTokens. |
+| **AMM / CLOB Dust Auto-Swap + `DeliverMin` Slippage Guard** | Quotes `ripple_path_find` against XRPL's native AMM + CLOB orderbook. Liquid dust auto-swaps to XRP via `tfPartialPayment` with configurable **`DeliverMin` slippage floor (1%–10%)** before closing the trustline; illiquid dust falls back cleanly to returning dust to the issuer. |
+| **`AccountDelete` Base-Reserve Reclaim Mode** | Guided opt-in flow for abandoned wallets: cleans objects and appends `AccountDelete` (with optional Destination Tag) to sweep the final Base Reserve to your primary wallet. |
+| **Hands-Free Xaman QR & Ledger WebHID** | Auto-polls live Xaman payloads every 2 seconds and **auto-advances** to the next QR step when signed; also supports offline canonical `tx_json` QRs and Ledger USB WebHID (`0x2c97`) detection in Electron. |
+| **Watch-Only Multi-Wallet Book & Auto-Rescan** | Save public `r...` addresses locally (zero secrets stored) to track total trapped XRP across wallets, plus automatic **Before → After** spendable balance rescan & **CSV audit receipt** download. |
+| **On-Ledger USD Valuation (Zero Tracking)** | Reads the live **XRP/RLUSD** spot price directly from the XRPL Mainnet CLOB (`book_offers`)—no external price APIs or IP leakage. |
+| **One-Click Testnet Live Demo** | Click **Try Live Demo on Testnet** to fund a disposable Testnet wallet pre-loaded with sample locked trustlines, offers, and checks—test a complete sweep in 10 seconds with zero risk. |
+| **Expired Checks, Escrows & Batched NFT Offers** | Cancels expired Checks (`CheckCancel`), finishes/cancels eligible Escrows (`EscrowFinish`/`EscrowCancel`), and batches multiple `NFTokenOffer` cancellations into a single `NFTokenCancelOffer` tx. |
 
 ---
 
@@ -67,9 +68,9 @@ flowchart LR
     Browser["Local Web UI (127.0.0.1:4173)"] --> Server
     CLI["Cross-Platform CLI (xrpl-sweep)"] --> Core["Core Engine (src/core)"]
     Server --> Core
-    Core --> Scanner["Scanner (account_info / account_lines / account_objects / ripple_path_find)"]
-    Core --> Planner["Planner (Ordered tx_json + AMM Dust Swap + Opt-In Tip)"]
-    Core --> Signer["Signing Layer (Xaman QR / Unsigned Export / Ephemeral Local)"]
+    Core --> Scanner["Scanner (account_info / lines / objects / ripple_path_find / RLUSD spot)"]
+    Core --> Planner["Planner (DeliverMin Dust Swap / MPT / AccountDelete / Opt-In Tip)"]
+    Core --> Signer["Signing Layer (Xaman Auto-QR / Ledger WebHID / Unsigned Export / Local)"]
     Scanner <--> XRPL["XRPL WebSocket (Mainnet / Testnet / Devnet)"]
     Signer <--> XRPL
 ```
@@ -115,19 +116,18 @@ node dist/cli/index.js execute rYourClassicAddress --tip 2 --live
 
 ### 3. Build Native Desktop Installers Locally
 ```bash
-npm run dist:linux   # -> release/xrpl-sweep-0.1.0-linux-x86_64.AppImage
-npm run dist:win     # -> release/xrpl-sweep-0.1.0-win-x64.exe
-npm run dist:mac     # -> release/xrpl-sweep-0.1.0-macos-*.dmg
+npm run dist:linux   # -> release/xrpl-sweep-0.2.0-linux-x86_64.AppImage
+npm run dist:win     # -> release/xrpl-sweep-0.2.0-win-x64.exe
+npm run dist:mac     # -> release/xrpl-sweep-0.2.0-macos-universal.dmg
 ```
 
 ---
 
 ## Security & Zero-Custody Guarantees
 
-- **Hardened Electron Runtime:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, top-level `will-navigate` lock (external links open safely in the OS browser), and embedded loopback-only (`127.0.0.1`) server on an ephemeral port.
+- **Hardened Electron Runtime:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, top-level `will-navigate` lock, strict device-permission policy (permitting only Ledger USB `0x2c97` over WebHID), and an embedded loopback-only (`127.0.0.1`) API server on an ephemeral port.
 - **No Disk Persistence of Secrets:** Seeds and mnemonics are never written to disk, never logged, never accepted as CLI arguments, and wiped from React memory immediately after signing.
-- **Pre-Flight Safety Gate:** Verifies the signing wallet matches the scanned account, enforces a `10,000 drops` (`0.01 XRP`) per-transaction fee cap, and requires typing `"SWEEP"` before broadcasting on Mainnet.
-- **Xaman QR & Unsigned Export:** Keep your private keys completely off your computer by scanning step-by-step QR codes with **Xaman** or exporting the canonical unsigned `tx_json` bundle.
+- **Pre-Flight Safety Gate:** Verifies the signing wallet matches the scanned account, enforces a `10,000 drops` (`0.01 XRP`) per-tx fee cap (with protocol-aware cap for `AccountDelete`), enforces `DeliverMin` slippage protection on dust swaps, and requires typing `"SWEEP"` before broadcasting on Mainnet.
 
 ---
 
@@ -152,15 +152,16 @@ rNTfyfJaYFbcqSwTKxNwTC322zFziC5LiE
 npm test
 ```
 
-Runs **11 Vitest unit tests** covering:
+Runs **14 Vitest unit tests** covering:
 - 40-char hex (`RLUSD`) & 3-char ASCII currency decoding, drops/XRP math, and classic address validation
-- Dynamic reserve accounting and full ledger object classification
-- `tfSetNoRipple` / `tfClearNoRipple` trustline deletion flags
-- Live AMM/CLOB dust-to-XRP auto-swap (`tfPartialPayment` + `SendMax` + `Paths`) and illiquid return-to-issuer fallback
+- Dynamic reserve accounting and full ledger object classification (including `MPTokensV1`)
+- `tfSetNoRipple` / `tfClearNoRipple` trustline deletion flags & `MPTokenAuthorize` (`tfMPTUnauthorize`)
+- Live AMM/CLOB dust-to-XRP auto-swap with **`DeliverMin` slippage guard** and illiquid return-to-issuer fallback
+- `AccountDelete` planning with optional Destination Tag and protocol burn fee
 - Batched `NFTokenCancelOffer` generation
 - Transparent opt-in maintainer tip math (`0%`, `2%`, `5%`, self-address guard)
 - Offline Xaman / air-gapped canonical `tx_json` QR code generation
-- Safe dry-run execution
+- RFC-4180 CSV audit receipt export & safe dry-run execution
 
 ---
 

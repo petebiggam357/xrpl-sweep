@@ -7,11 +7,14 @@ import {
   APP_VERSION,
   MAINTAINER_TIP_ADDRESS,
   buildSweepPlan,
+  createTestnetDemoWallet,
   createXamanSignRequest,
   executeSweepPlan,
+  executionResultToCsv,
   getXamanPayloadStatus,
   scanAccount,
   type DustDisposition,
+  type ExecutionResult,
   type XrplNetwork
 } from '../core/index.js';
 
@@ -146,7 +149,10 @@ export function startLocalServer(
           includeOpenOffers?: boolean;
           includeDust?: boolean;
           dustDisposition?: DustDisposition;
+          slippageBps?: number;
           tipPercent?: number;
+          accountDeleteDestination?: string;
+          accountDeleteDestinationTag?: number;
         }>(req);
 
         if (!body.scan) {
@@ -159,7 +165,10 @@ export function startLocalServer(
           includeOpenOffers: body.includeOpenOffers,
           includeDust: body.includeDust,
           dustDisposition: body.dustDisposition,
-          tipPercent: body.tipPercent
+          slippageBps: body.slippageBps,
+          tipPercent: body.tipPercent,
+          accountDeleteDestination: body.accountDeleteDestination,
+          accountDeleteDestinationTag: body.accountDeleteDestinationTag
         });
         sendJson(res, 200, plan);
         return;
@@ -224,6 +233,28 @@ export function startLocalServer(
           apiSecret: body.apiSecret
         });
         sendJson(res, 200, status);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/demo/testnet') {
+        const demo = await createTestnetDemoWallet();
+        sendJson(res, 200, demo);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/receipt/csv') {
+        const body = await readJsonBody<{ result?: ExecutionResult }>(req);
+        if (!body.result) {
+          sendJson(res, 400, { error: 'Missing required field: result' });
+          return;
+        }
+        const csv = executionResultToCsv(body.result);
+        setSecurityHeaders(res);
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="xrpl-sweep-receipt.csv"'
+        });
+        res.end(csv);
         return;
       }
 

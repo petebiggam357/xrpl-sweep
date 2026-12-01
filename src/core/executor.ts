@@ -98,10 +98,12 @@ export async function executeSweepPlan(
         const rawTx = { ...planned.txJson } as unknown as SubmittableTransaction;
         const prepared = await client.autofill(rawTx);
         const preparedFee = Number(prepared.Fee ?? '0');
+        const maxAllowedFee =
+          planned.kind === 'account_delete' ? 2_000_000 : MAX_SAFE_FEE_DROPS;
 
-        if (preparedFee > MAX_SAFE_FEE_DROPS) {
+        if (preparedFee > maxAllowedFee) {
           throw new Error(
-            `Network fee (${preparedFee} drops) exceeds safety cap (${MAX_SAFE_FEE_DROPS} drops).`
+            `Network fee (${preparedFee} drops) exceeds safety cap (${maxAllowedFee} drops).`
           );
         }
 

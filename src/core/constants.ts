@@ -1,5 +1,5 @@
 export const APP_NAME = 'xrpl-sweep';
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';
 
 /**
  * Maintainer tip / donation XRPL address (Classic address, no Destination Tag required).
@@ -12,13 +12,18 @@ export const MIN_TIP_PERCENT = 0;
 export const MAX_TIP_PERCENT = 10;
 export const MIN_TIP_XRP = 0.001;
 
+/** Default slippage tolerance for AMM/CLOB dust swaps in basis points (500 = 5%). */
+export const DEFAULT_SLIPPAGE_BPS = 500;
+export const MIN_SLIPPAGE_BPS = 50;
+export const MAX_SLIPPAGE_BPS = 5000;
+
 /** Ripple Epoch offset in Unix seconds (Jan 1, 2000 00:00:00 UTC). */
 export const RIPPLE_EPOCH_OFFSET = 946684800;
 
 /** Default fee estimate per transaction in drops when live open_ledger_fee is unavailable. */
 export const DEFAULT_TX_FEE_DROPS = 12;
 
-/** Maximum safety fee cap in drops (0.01 XRP) per transaction. */
+/** Maximum safety fee cap in drops (0.01 XRP) per normal transaction. */
 export const MAX_SAFE_FEE_DROPS = 10_000;
 
 /** TrustSet flags */
@@ -30,6 +35,13 @@ export const LSF_DEFAULT_RIPPLE = 8388608; // 0x00800000
 
 /** Payment flags */
 export const TF_PARTIAL_PAYMENT = 131072; // 0x00020000
+
+/** MPTokenAuthorize flags (XLS-33 / MPTokensV1) */
+export const TF_MPT_UNAUTHORIZE = 1; // 0x00000001
+
+/** Mainnet RLUSD issuer for zero-third-party on-ledger XRP/USD spot rate lookup */
+export const MAINNET_RLUSD_ISSUER = 'rMxCKbEDwqr76QuheSUMdEGf4B9xJ8m5De';
+export const MAINNET_RLUSD_CURRENCY = '524C555344000000000000000000000000000000';
 
 export type XrplNetwork = 'mainnet' | 'testnet' | 'devnet';
 

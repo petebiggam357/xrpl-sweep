@@ -1,9 +1,31 @@
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, session, shell } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
+const LEDGER_USB_VENDOR_ID = 0x2c97;
+
 let mainWindow = null;
 let localServer = null;
+
+function configureHardwarePermissions() {
+  const ses = session.defaultSession;
+  // Deny all permissions by default except Ledger USB WebHID
+  ses.setPermissionCheckHandler((_wc, permission) => permission === 'hid');
+  ses.setDevicePermissionHandler((details) => {
+    return (
+      details.deviceType === 'hid' &&
+      details.device &&
+      details.device.vendorId === LEDGER_USB_VENDOR_ID
+    );
+  });
+  ses.on('select-hid-device', (event, details, callback) => {
+    event.preventDefault();
+    const ledger = (details.deviceList || []).find(
+      (d) => d.vendorId === LEDGER_USB_VENDOR_ID
+    );
+    callback(ledger ? ledger.deviceId : '');
+  });
+}
 
 async function startEmbeddedServer() {
   const serverModuleUrl = pathToFileURL(
@@ -15,6 +37,7 @@ async function startEmbeddedServer() {
 }
 
 async function createWindow() {
+  configureHardwarePermissions();
   const started = await startEmbeddedServer();
   localServer = started.server;
 

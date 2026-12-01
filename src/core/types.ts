@@ -2,6 +2,7 @@ import type { XrplNetwork } from './constants.js';
 
 export type ReclaimCategory =
   | 'empty_trustline'
+  | 'empty_mpt'
   | 'dust_trustline'
   | 'expired_check'
   | 'open_offer'
@@ -42,6 +43,7 @@ export interface ReclaimableItem {
     estimatedSwapXrp?: number;
     estimatedSwapDrops?: string;
     swapPaths?: unknown;
+    mptIssuanceId?: string;
     offerSequence?: number;
     checkId?: string;
     nftOfferId?: string;
@@ -76,6 +78,10 @@ export interface ScanResult {
   accountSequence: number;
   defaultRippleEnabled: boolean;
   openLedgerFeeDrops: number;
+  xrpUsdPrice?: number;
+  xrpUsdSource?: string;
+  accountDeleteEligible: boolean;
+  accountDeleteReason?: string;
   summary: ReserveSummary;
   items: ReclaimableItem[];
 }
@@ -88,11 +94,13 @@ export interface PlannedTransaction {
     | 'swap_dust'
     | 'return_dust'
     | 'remove_trustline'
+    | 'unauthorize_mpt'
     | 'cancel_check'
     | 'finish_escrow'
     | 'cancel_escrow'
     | 'cancel_nft_offers'
-    | 'maintainer_tip';
+    | 'maintainer_tip'
+    | 'account_delete';
   label: string;
   reclaimsXrp: number;
   estimatedFeeXrp: number;
@@ -104,7 +112,10 @@ export interface SweepPlanOptions {
   includeOpenOffers?: boolean;
   includeDust?: boolean;
   dustDisposition?: DustDisposition;
+  slippageBps?: number;
   tipPercent?: number;
+  accountDeleteDestination?: string;
+  accountDeleteDestinationTag?: number;
 }
 
 export interface SweepPlan {
@@ -120,6 +131,8 @@ export interface SweepPlan {
   tipAddress: string;
   tipXrp: number;
   userNetAfterTipXrp: number;
+  slippageBps: number;
+  includesAccountDelete: boolean;
 }
 
 export interface ExecutionStepResult {
@@ -160,4 +173,12 @@ export interface XamanPayloadStatus {
   cancelled: boolean;
   expired: boolean;
   txHash?: string;
+}
+
+export interface TestnetDemoWalletResult {
+  address: string;
+  seed: string;
+  network: 'testnet';
+  createdObjects: number;
+  notes: string[];
 }

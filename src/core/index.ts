@@ -6,3 +6,5 @@ export * from './scanner.js';
 export * from './planner.js';
 export * from './executor.js';
 export * from './xaman.js';
+export * from './receipt.js';
+export * from './testnetDemo.js';

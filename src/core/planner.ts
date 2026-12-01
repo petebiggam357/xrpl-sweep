@@ -1,10 +1,14 @@
 import {
+  DEFAULT_SLIPPAGE_BPS,
   DEFAULT_TIP_PERCENT,
   MAINTAINER_TIP_ADDRESS,
+  MAX_SLIPPAGE_BPS,
   MAX_TIP_PERCENT,
+  MIN_SLIPPAGE_BPS,
   MIN_TIP_PERCENT,
   MIN_TIP_XRP,
   TF_CLEAR_NO_RIPPLE,
+  TF_MPT_UNAUTHORIZE,
   TF_PARTIAL_PAYMENT,
   TF_SET_NO_RIPPLE
 } from './constants.js';
@@ -15,7 +19,14 @@ import type {
   SweepPlan,
   SweepPlanOptions
 } from './types.js';
-import { clamp, dropsToXrpNumber, roundXrp, utf8ToHex, xrpToDropsString } from './utils.js';
+import {
+  clamp,
+  dropsToXrpNumber,
+  isValidClassicAddressFormat,
+  roundXrp,
+  utf8ToHex,
+  xrpToDropsString
+} from './utils.js';
 
 /**
  * Build a deterministic, human-auditable Sweep Plan of unsigned XRPL transactions.
@@ -37,6 +48,11 @@ export function buildSweepPlan(
     options.tipPercent ?? DEFAULT_TIP_PERCENT,
     MIN_TIP_PERCENT,
     MAX_TIP_PERCENT
+  );
+  const slippageBps = clamp(
+    options.slippageBps ?? DEFAULT_SLIPPAGE_BPS,
+    MIN_SLIPPAGE_BPS,
+    MAX_SLIPPAGE_BPS
   );
   const feeDrops = String(scan.openLedgerFeeDrops);
   const feeXrp = dropsToXrpNumber(scan.openLedgerFeeDrops);
@@ -94,12 +110,18 @@ export function buildSweepPlan(
 
       if (canSwap) {
         const swapXrp = item.meta.estimatedSwapXrp ?? 0;
+        const estDrops = Number(item.meta.estimatedSwapDrops);
+        const deliverMinDrops = Math.max(
+          1,
+          Math.floor((estDrops * (10_000 - slippageBps)) / 10_000)
+        );
         grossReclaimedXrp += swapXrp;
         const swapTx: Record<string, unknown> = {
           TransactionType: 'Payment',
           Account: scan.address,
           Destination: scan.address,
           Amount: item.meta.estimatedSwapDrops,
+          DeliverMin: String(deliverMinDrops),
           SendMax: {
             currency: item.meta.currency,
             issuer: item.meta.issuer,
@@ -115,7 +137,7 @@ export function buildSweepPlan(
           step: step++,
           itemId: item.id,
           kind: 'swap_dust',
-          label: `AMM/DEX swap ${item.meta.balance} ${item.meta.displayCurrency} → ~${swapXrp.toFixed(6)} XRP`,
+          label: `AMM/DEX swap ${item.meta.balance} ${item.meta.displayCurrency} → ~${swapXrp.toFixed(6)} XRP (min ${(slippageBps / 100).toFixed(1)}% slip)`,
           reclaimsXrp: swapXrp,
           estimatedFeeXrp: feeXrp,
           txJson: swapTx
@@ -187,6 +209,27 @@ export function buildSweepPlan(
           value: '0'
         },
         Flags: scan.defaultRippleEnabled ? TF_CLEAR_NO_RIPPLE : TF_SET_NO_RIPPLE,
+        Fee: feeDrops
+      }
+    });
+  }
+
+  // 3b. Empty MPTokens (XLS-33 / MPTokensV1)
+  for (const item of selectedItems.filter((i) => i.category === 'empty_mpt')) {
+    if (!item.meta.mptIssuanceId) continue;
+    grossReclaimedXrp += item.reclaimableReserveXrp;
+    transactions.push({
+      step: step++,
+      itemId: item.id,
+      kind: 'unauthorize_mpt',
+      label: `Remove empty MPToken (${item.meta.mptIssuanceId.slice(0, 10)}...)`,
+      reclaimsXrp: item.reclaimableReserveXrp,
+      estimatedFeeXrp: feeXrp,
+      txJson: {
+        TransactionType: 'MPTokenAuthorize',
+        Account: scan.address,
+        MPTokenIssuanceID: item.meta.mptIssuanceId,
+        Flags: TF_MPT_UNAUTHORIZE,
         Fee: feeDrops
       }
     });
@@ -325,8 +368,55 @@ export function buildSweepPlan(
     }
   }
 
-  const estimatedNetworkFeesXrp = roundXrp(transactions.length * feeXrp);
-  const netReclaimedXrp = roundXrp(Math.max(0, grossReclaimedXrp - estimatedNetworkFeesXrp));
+  const estimatedNetworkFeesXrp = roundXrp(
+    transactions.reduce((acc, t) => acc + t.estimatedFeeXrp, 0)
+  );
+
+  // 8. Optional AccountDelete (reclaim Base Reserve from an abandoned wallet)
+  let includesAccountDelete = false;
+  const deleteDest = options.accountDeleteDestination?.trim();
+  if (
+    deleteDest &&
+    isValidClassicAddressFormat(deleteDest) &&
+    deleteDest !== scan.address
+  ) {
+    const deleteFeeXrp = scan.summary.ownerReserveIncXrp;
+    const deleteFeeDrops = xrpToDropsString(deleteFeeXrp);
+    const baseReclaim = scan.summary.baseReserveXrp;
+    grossReclaimedXrp = roundXrp(grossReclaimedXrp + baseReclaim);
+    includesAccountDelete = true;
+
+    const deleteTx: Record<string, unknown> = {
+      TransactionType: 'AccountDelete',
+      Account: scan.address,
+      Destination: deleteDest,
+      Fee: deleteFeeDrops
+    };
+    if (
+      typeof options.accountDeleteDestinationTag === 'number' &&
+      Number.isInteger(options.accountDeleteDestinationTag) &&
+      options.accountDeleteDestinationTag >= 0
+    ) {
+      deleteTx.DestinationTag = options.accountDeleteDestinationTag;
+    }
+
+    transactions.push({
+      step: step++,
+      itemId: 'account-delete',
+      kind: 'account_delete',
+      label: `Delete account & sweep remaining XRP (+${baseReclaim} XRP base reserve) → ${deleteDest.slice(0, 10)}...`,
+      reclaimsXrp: baseReclaim,
+      estimatedFeeXrp: deleteFeeXrp,
+      txJson: deleteTx
+    });
+  }
+
+  const totalFeesXrp = roundXrp(
+    includesAccountDelete
+      ? estimatedNetworkFeesXrp + scan.summary.ownerReserveIncXrp
+      : estimatedNetworkFeesXrp
+  );
+  const netReclaimedXrp = roundXrp(Math.max(0, grossReclaimedXrp - totalFeesXrp));
   const userNetAfterTipXrp = roundXrp(Math.max(0, netReclaimedXrp - tipXrp));
 
   return {
@@ -336,11 +426,13 @@ export function buildSweepPlan(
     selectedItemIds: selectedItems.map((i) => i.id),
     transactions,
     grossReclaimedXrp,
-    estimatedNetworkFeesXrp,
+    estimatedNetworkFeesXrp: totalFeesXrp,
     netReclaimedXrp,
     tipPercent: tipXrp > 0 ? tipPercent : 0,
     tipAddress: MAINTAINER_TIP_ADDRESS,
     tipXrp,
-    userNetAfterTipXrp
+    userNetAfterTipXrp,
+    slippageBps,
+    includesAccountDelete
   };
 }

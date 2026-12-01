@@ -3,6 +3,7 @@ import {
   LSF_DEFAULT_RIPPLE,
   MAINTAINER_TIP_ADDRESS,
   TF_CLEAR_NO_RIPPLE,
+  TF_MPT_UNAUTHORIZE,
   TF_PARTIAL_PAYMENT,
   TF_SET_NO_RIPPLE,
   buildSweepPlan,
@@ -10,6 +11,7 @@ import {
   createXamanSignRequest,
   dropsToXrpNumber,
   executeSweepPlan,
+  executionResultToCsv,
   formatCurrencyCode,
   isValidClassicAddressFormat,
   xrpToDropsString
@@ -244,7 +246,63 @@ describe('buildSweepPlan', () => {
     expect(plan.transactions[0].txJson.Destination).toBe(TEST_ACCOUNT);
     expect(plan.transactions[0].txJson.Flags).toBe(TF_PARTIAL_PAYMENT);
     expect(plan.transactions[0].txJson.Amount).toBe('750000');
+    // Default 5% slippage guard -> DeliverMin = 95% of 750000 = 712500
+    expect(plan.transactions[0].txJson.DeliverMin).toBe('712500');
     expect(plan.grossReclaimedXrp).toBe(0.95); // 0.75 swap + 0.2 reserve
+  });
+
+  it('classifies empty MPTokens and plans MPTokenAuthorize with tfMPTUnauthorize', () => {
+    const mptId = '00000001A1B2C3D4E5F60000000000000000000000000000';
+    const scan = classifyAccountState({
+      address: TEST_ACCOUNT,
+      network: 'mainnet',
+      endpoint: 'wss://xrplcluster.com',
+      ledgerIndex: 99_000_000,
+      balanceDrops: '10000000',
+      ownerCount: 1,
+      accountSequence: 120,
+      accountFlags: 0,
+      baseReserveXrp: 1,
+      ownerReserveIncXrp: 0.2,
+      openLedgerFeeDrops: 12,
+      lines: [],
+      objects: [
+        {
+          LedgerEntryType: 'MPToken',
+          index: 'MPT_OBJ_1',
+          MPTokenIssuanceID: mptId,
+          MPTAmount: '0',
+          Flags: 0
+        }
+      ]
+    });
+
+    const mptItem = scan.items.find((i) => i.category === 'empty_mpt');
+    expect(mptItem?.defaultSelected).toBe(true);
+    expect(mptItem?.reclaimableReserveXrp).toBe(0.2);
+
+    const plan = buildSweepPlan(scan, { tipPercent: 0 });
+    expect(plan.transactions.map((t) => t.kind)).toEqual(['unauthorize_mpt']);
+    expect(plan.transactions[0].txJson.TransactionType).toBe('MPTokenAuthorize');
+    expect(plan.transactions[0].txJson.MPTokenIssuanceID).toBe(mptId);
+    expect(plan.transactions[0].txJson.Flags).toBe(TF_MPT_UNAUTHORIZE);
+  });
+
+  it('appends AccountDelete with DestinationTag and protocol burn fee when requested', () => {
+    const scan = makeSampleScan(false);
+    const plan = buildSweepPlan(scan, {
+      tipPercent: 0,
+      accountDeleteDestination: ISSUER_A,
+      accountDeleteDestinationTag: 12345
+    });
+
+    const delTx = plan.transactions[plan.transactions.length - 1];
+    expect(plan.includesAccountDelete).toBe(true);
+    expect(delTx.kind).toBe('account_delete');
+    expect(delTx.txJson.TransactionType).toBe('AccountDelete');
+    expect(delTx.txJson.Destination).toBe(ISSUER_A);
+    expect(delTx.txJson.DestinationTag).toBe(12345);
+    expect(delTx.txJson.Fee).toBe('200000'); // 0.2 XRP owner reserve increment
   });
 
   it('never adds a tip when scanning the maintainer tip address itself', () => {
@@ -295,5 +353,20 @@ describe('Xaman / Air-Gapped QR signing', () => {
     expect(qr.mode).toBe('offline_qr');
     expect(qr.qrDataUrl.startsWith('data:image/png;base64,')).toBe(true);
     expect(qr.txJson.TransactionType).toBe('TrustSet');
+  });
+});
+
+describe('CSV Audit Receipt', () => {
+  it('exports RFC-4180 CSV rows matching executed steps', async () => {
+    const scan = makeSampleScan();
+    const plan = buildSweepPlan(scan, { tipPercent: 2 });
+    const exec = await executeSweepPlan(plan, { dryRun: true });
+    const csv = executionResultToCsv(exec);
+    const lines = csv.split('\n');
+
+    expect(lines[0]).toContain('TimestampUTC,Network,Account,Step,Kind,TransactionType');
+    expect(lines.length).toBe(plan.transactions.length + 1);
+    expect(csv).toContain('TrustSet');
+    expect(csv).toContain('dry_run');
   });
 });

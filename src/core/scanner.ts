@@ -2,6 +2,8 @@ import type { Client } from 'xrpl';
 import {
   DEFAULT_TX_FEE_DROPS,
   LSF_DEFAULT_RIPPLE,
+  MAINNET_RLUSD_CURRENCY,
+  MAINNET_RLUSD_ISSUER,
   type XrplNetwork
 } from './constants.js';
 import type {
@@ -52,6 +54,8 @@ export interface ClassifyAccountInput {
   objects: RawLedgerObject[];
   escrowSequences?: Record<string, number>;
   dustQuotes?: Record<string, DustSwapQuote>;
+  xrpUsdPrice?: number;
+  xrpUsdSource?: string;
   nowRipple?: number;
 }
 
@@ -386,7 +390,51 @@ export function classifyAccountState(input: ClassifyAccountInput): ScanResult {
       continue;
     }
 
-    // All other objects (SignerList, Ticket, NFTokenPage, DID, Credential, MPToken, etc.)
+    if (type === 'MPToken') {
+      const mptAmount = String(obj.MPTAmount ?? '0');
+      const mptId = String(obj.MPTokenIssuanceID ?? '');
+      const isLocked = (Number(obj.Flags ?? 0) & 1) !== 0; // lsfMPTLocked
+      if (mptAmount === '0' && mptId && !isLocked) {
+        items.push({
+          id: `mpt:${mptId}`,
+          category: 'empty_mpt',
+          title: `Empty MPToken (${mptId.slice(0, 10)}...)`,
+          description: `Zero-balance Multi-Purpose Token (XLS-33). Unauthorizing reclaims ${inc} XRP owner reserve.`,
+          reclaimableReserveXrp: inc,
+          reclaimablePrincipalXrp: 0,
+          defaultSelected: true,
+          canAutoReclaim: true,
+          meta: {
+            ledgerIndex: obj.index,
+            mptIssuanceId: mptId,
+            balance: '0',
+            ledgerEntryType: 'MPToken'
+          }
+        });
+      } else {
+        items.push({
+          id: `protected:MPToken:${obj.index}`,
+          category: 'protected',
+          title: `MPToken Balance (${mptAmount})`,
+          description: isLocked
+            ? `Locked MPToken ${mptId.slice(0, 10)}... occupying ${inc} XRP reserve.`
+            : `Non-zero MPToken ${mptId.slice(0, 10)}... occupying ${inc} XRP reserve.`,
+          reclaimableReserveXrp: 0,
+          reclaimablePrincipalXrp: 0,
+          defaultSelected: false,
+          canAutoReclaim: false,
+          meta: {
+            ledgerIndex: obj.index,
+            mptIssuanceId: mptId,
+            balance: mptAmount,
+            ledgerEntryType: 'MPToken'
+          }
+        });
+      }
+      continue;
+    }
+
+    // All other objects (SignerList, Ticket, NFTokenPage, DID, Credential, etc.)
     items.push({
       id: `protected:${type}:${obj.index}`,
       category: 'protected',
@@ -440,6 +488,12 @@ export function classifyAccountState(input: ClassifyAccountInput): ScanResult {
     defaultSelectedReclaimableXrp
   };
 
+  const accountDeleteEligible =
+    input.ledgerIndex === 0 || input.accountSequence + 256 <= input.ledgerIndex;
+  const accountDeleteReason = accountDeleteEligible
+    ? undefined
+    : `AccountDelete requires Sequence + 256 <= LedgerIndex (${input.accountSequence + 256} > ${input.ledgerIndex}).`;
+
   return {
     address: input.address,
     network: input.network,
@@ -449,6 +503,10 @@ export function classifyAccountState(input: ClassifyAccountInput): ScanResult {
     accountSequence: input.accountSequence,
     defaultRippleEnabled,
     openLedgerFeeDrops: input.openLedgerFeeDrops,
+    xrpUsdPrice: input.xrpUsdPrice,
+    xrpUsdSource: input.xrpUsdSource,
+    accountDeleteEligible,
+    accountDeleteReason,
     summary,
     items
   };
@@ -592,6 +650,53 @@ async function resolveDustSwapQuotes(
   return quotes;
 }
 
+/**
+ * Fetch the live on-ledger XRP/RLUSD spot rate directly from the XRPL CLOB
+ * (zero third-party price APIs or tracking).
+ */
+async function fetchOnLedgerXrpUsdPrice(
+  client: Client,
+  network: XrplNetwork
+): Promise<{ price?: number; source?: string }> {
+  if (network !== 'mainnet') return {};
+  try {
+    const resp = await client.request({
+      command: 'book_offers',
+      taker_gets: {
+        currency: MAINNET_RLUSD_CURRENCY,
+        issuer: MAINNET_RLUSD_ISSUER
+      },
+      taker_pays: { currency: 'XRP' },
+      limit: 5
+    });
+    const offers = (resp.result.offers ?? []) as Array<{
+      TakerGets?: { value?: string };
+      TakerPays?: string;
+    }>;
+    const top = offers.find(
+      (o) =>
+        o.TakerGets &&
+        typeof o.TakerGets === 'object' &&
+        Number(o.TakerGets.value) > 0 &&
+        typeof o.TakerPays === 'string' &&
+        Number(o.TakerPays) > 0
+    );
+    if (!top?.TakerGets?.value || !top.TakerPays) return {};
+    const rlusd = Number(top.TakerGets.value);
+    const xrp = Number(top.TakerPays) / 1_000_000;
+    const price = rlusd / xrp;
+    if (Number.isFinite(price) && price > 0.01 && price < 1000) {
+      return {
+        price: Math.round(price * 10000) / 10000,
+        source: 'XRPL On-Ledger CLOB (XRP/RLUSD)'
+      };
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
 export interface ScanAccountOptions {
   network?: XrplNetwork;
   customUrl?: string;
@@ -637,9 +742,10 @@ export async function scanAccount(
     );
 
     const accountData = accountInfoResp.result.account_data;
-    const [escrowSequences, dustQuotes] = await Promise.all([
+    const [escrowSequences, dustQuotes, spotRate] = await Promise.all([
       resolveEscrowSequences(client, objects),
-      resolveDustSwapQuotes(client, trimmed, lines)
+      resolveDustSwapQuotes(client, trimmed, lines),
+      fetchOnLedgerXrpUsdPrice(client, network)
     ]);
 
     return classifyAccountState({
@@ -659,7 +765,9 @@ export async function scanAccount(
       lines,
       objects,
       escrowSequences,
-      dustQuotes
+      dustQuotes,
+      xrpUsdPrice: spotRate.price,
+      xrpUsdSource: spotRate.source
     });
   } finally {
     await disconnectXrpl(client);
